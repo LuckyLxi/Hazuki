@@ -739,6 +739,12 @@
       "value": {}
     }
   },
+  "readingBackgroundTitle": "Reading background",
+  "readingBackgroundFollowTheme": "Follow theme",
+  "readingBackgroundPureBlack": "Pure black",
+  "readingBackgroundPureWhite": "Pure white",
+  "readingBackgroundDarkGrey": "Dark gray",
+  "readingBackgroundSepia": "Sepia",
   "readingPageIndicatorTitle": "Page indicator",
   "readingPageIndicatorSubtitle": "Show chapter and page count at bottom left",
   "readingPinchToZoomTitle": "Image zoom",

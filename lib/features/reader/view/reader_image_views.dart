@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'package:hazuki/shared/reading/reader_background.dart';
 import 'package:hazuki/shared/reading/reader_mode.dart';
 import 'package:hazuki/features/reader/state/reader_runtime_state.dart';
 import 'package:hazuki/features/reader/support/reader_image_pipeline_controller.dart';
@@ -68,11 +69,39 @@ class ReaderImageViews {
   }
 
   Color _resolveReaderSurfaceColor([BuildContext? buildContext]) {
-    return resolveReaderTheme(buildContext).colorScheme.surface;
+    final surface = resolveReaderTheme(buildContext).colorScheme.surface;
+    return runtimeState.background.resolve(surface);
   }
 
   Color _resolveReaderPlaceholderColor([BuildContext? buildContext]) {
-    return resolveReaderTheme(buildContext).colorScheme.surfaceContainerHighest;
+    if (runtimeState.background == ReaderBackground.theme) {
+      return resolveReaderTheme(
+        buildContext,
+      ).colorScheme.surfaceContainerHighest;
+    }
+    return _resolveReaderSurfaceColor(buildContext);
+  }
+
+  Color _resolveReaderForegroundColor([BuildContext? buildContext]) {
+    if (runtimeState.background == ReaderBackground.theme) {
+      return Theme.of(buildContext ?? context).colorScheme.onSurfaceVariant;
+    }
+    final surface = _resolveReaderSurfaceColor(buildContext);
+    return ThemeData.estimateBrightnessForColor(surface) == Brightness.dark
+        ? Colors.white
+        : Colors.black;
+  }
+
+  Widget _buildCanvasLoadingIndicator() {
+    if (runtimeState.background == ReaderBackground.theme) {
+      return const CircularProgressIndicator(strokeWidth: 2);
+    }
+    return CircularProgressIndicator(
+      strokeWidth: 2,
+      valueColor: AlwaysStoppedAnimation<Color>(
+        _resolveReaderForegroundColor(),
+      ),
+    );
   }
 
   Widget _buildZoomableReader({
@@ -194,7 +223,7 @@ class ReaderImageViews {
         }
         return ColoredBox(
           color: readerSurfaceColor,
-          child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+          child: Center(child: _buildCanvasLoadingIndicator()),
         );
       },
     );
@@ -219,30 +248,38 @@ class ReaderImageViews {
   }
 
   Widget buildReaderPageView() {
-    return PageView.builder(
-      key: PageStorageKey<String>(
-        'reader-page-$comicId-$epId-rtl-${runtimeState.readerSpreadSize}',
+    return ColoredBox(
+      color: _resolveReaderSurfaceColor(context),
+      child: PageView.builder(
+        key: PageStorageKey<String>(
+          'reader-page-$comicId-$epId-rtl-${runtimeState.readerSpreadSize}',
+        ),
+        controller: pageController,
+        reverse: false,
+        allowImplicitScrolling: true,
+        itemCount: runtimeState.readerSpreadCount,
+        physics: runtimeState.pageNavigationLocked || blockPageScrolling
+            ? const NeverScrollableScrollPhysics()
+            : const PageScrollPhysics(),
+        onPageChanged: navigationController.handlePageChanged,
+        itemBuilder: (context, index) {
+          return _buildReaderPageSpread(index);
+        },
       ),
-      controller: pageController,
-      reverse: false,
-      allowImplicitScrolling: true,
-      itemCount: runtimeState.readerSpreadCount,
-      physics: runtimeState.pageNavigationLocked || blockPageScrolling
-          ? const NeverScrollableScrollPhysics()
-          : const PageScrollPhysics(),
-      onPageChanged: navigationController.handlePageChanged,
-      itemBuilder: (context, index) {
-        return _buildReaderPageSpread(index);
-      },
     );
   }
 
   Widget buildTopToBottomReaderView() {
-    if (!runtimeState.pinchToZoom ||
-        runtimeState.readerMode != ReaderMode.topToBottom) {
-      return _buildReaderListView();
-    }
-    return _buildZoomableReader(child: _buildReaderListView());
+    final listView = _buildReaderListView();
+    final content =
+        !runtimeState.pinchToZoom ||
+            runtimeState.readerMode != ReaderMode.topToBottom
+        ? listView
+        : _buildZoomableReader(child: listView);
+    return ColoredBox(
+      color: _resolveReaderSurfaceColor(context),
+      child: content,
+    );
   }
 
   Widget wrapReaderTapPaging(Widget child) {
@@ -381,9 +418,7 @@ class ReaderImageViews {
           aspectRatio: currentPlaceholderAspectRatio(),
           child: DecoratedBox(
             decoration: BoxDecoration(color: readerSurfaceColor),
-            child: const Center(
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
+            child: Center(child: _buildCanvasLoadingIndicator()),
           ),
         );
       },
@@ -398,7 +433,11 @@ class ReaderImageViews {
     final isRetrying = imagePipelineController.isRetrying(url);
     final theme = Theme.of(context);
     final surfaceColor = backgroundColor ?? _resolveReaderPlaceholderColor();
-    final foregroundColor = theme.colorScheme.onSurfaceVariant;
+    final foregroundColor = runtimeState.background == ReaderBackground.theme
+        ? theme.colorScheme.onSurfaceVariant
+        : (ThemeData.estimateBrightnessForColor(surfaceColor) == Brightness.dark
+              ? Colors.white
+              : Colors.black);
 
     return ColoredBox(
       color: surfaceColor,

@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:hazuki/shared/reading/reader_background.dart';
 import 'package:hazuki/shared/reading/reader_filter_color.dart';
 import 'package:hazuki/shared/reading/reader_mode.dart';
 import 'package:hazuki/shared/reading/reader_settings_store.dart';
@@ -74,6 +75,7 @@ class ReaderRuntimeState
     filterEnabled: ReaderSettingsStore.defaultFilterEnabled,
     filterColor: ReaderSettingsStore.defaultFilterColor,
     filterStrength: ReaderSettingsStore.defaultFilterStrength,
+    background: ReaderSettingsStore.defaultBackground,
     pageIndicator: ReaderSettingsStore.defaultPageIndicator,
     pinchToZoom: ReaderSettingsStore.defaultPinchToZoom,
   );
@@ -93,6 +95,7 @@ class ReaderRuntimeState
   bool get filterEnabled => _settings.filterEnabled;
   ReaderFilterColor get filterColor => _settings.filterColor;
   double get filterStrength => _settings.filterStrength;
+  ReaderBackground get background => _settings.background;
   bool get pageIndicator => _settings.pageIndicator;
   @override
   bool get pinchToZoom => _settings.pinchToZoom;
@@ -125,6 +128,7 @@ class ReaderRuntimeState
     bool? filterEnabled,
     ReaderFilterColor? filterColor,
     double? filterStrength,
+    ReaderBackground? background,
     bool? pageIndicator,
     bool? pinchToZoom,
   }) {
@@ -142,6 +146,7 @@ class ReaderRuntimeState
         filterEnabled: filterEnabled ?? _settings.filterEnabled,
         filterColor: filterColor ?? _settings.filterColor,
         filterStrength: filterStrength ?? _settings.filterStrength,
+        background: background ?? _settings.background,
         pageIndicator: pageIndicator ?? _settings.pageIndicator,
         pinchToZoom: pinchToZoom ?? _settings.pinchToZoom,
       ),

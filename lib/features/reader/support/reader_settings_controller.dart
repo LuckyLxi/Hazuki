@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:hazuki/shared/reading/reader_mode.dart';
+import 'package:hazuki/shared/reading/reader_background.dart';
 import 'package:hazuki/shared/reading/reader_filter_color.dart';
 import 'package:hazuki/features/reader/state/reader_settings_state.dart';
 import 'package:hazuki/shared/reading/reader_settings_store.dart';
@@ -198,6 +199,21 @@ class ReaderSettingsController {
       source: 'reader_settings',
       content: _logPayload({
         'setting': 'filter_color',
+        'value': value.prefsValue,
+      }),
+    );
+  }
+
+  Future<void> updateBackground(ReaderBackground value) async {
+    _updateState(() {
+      _runtimeState.updateSettings(background: value);
+    });
+    await _settingsStore.saveBackground(value);
+    _logEvent(
+      'Reader background changed',
+      source: 'reader_settings',
+      content: _logPayload({
+        'setting': 'background',
         'value': value.prefsValue,
       }),
     );

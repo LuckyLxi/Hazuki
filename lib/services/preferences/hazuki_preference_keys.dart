@@ -41,3 +41,6 @@ const hazukiReaderDoublePageModePreferenceKey = 'reader_double_page_mode';
 const hazukiReaderFilterEnabledPreferenceKey = 'reader_filter_enabled';
 const hazukiReaderFilterColorPreferenceKey = 'reader_filter_color';
 const hazukiReaderFilterStrengthPreferenceKey = 'reader_filter_strength';
+
+// 阅读背景为全局阅读偏好，随云同步备份和恢复。
+const hazukiReaderBackgroundPreferenceKey = 'reader_background';

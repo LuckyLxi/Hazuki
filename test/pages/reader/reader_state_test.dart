@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hazuki/features/reader/support/reader_diagnostics_support.dart';
 import 'package:hazuki/features/reader/support/reader_diagnostics_controller.dart';
 import 'package:hazuki/features/reader/state/reader_image_pipeline_state.dart';
+import 'package:hazuki/shared/reading/reader_background.dart';
 import 'package:hazuki/shared/reading/reader_filter_color.dart';
 import 'package:hazuki/shared/reading/reader_mode.dart';
 import 'package:hazuki/features/reader/support/reader_display_bridge.dart';
@@ -141,9 +142,48 @@ void main() {
     expect(await store.hasSeenWindowsShortcutsGuide(), isTrue);
   });
 
+  group('ReaderBackground', () {
+    test('resolves theme surface and fixed background colors', () {
+      const surface = Color(0xFF123456);
+      expect(ReaderBackground.theme.resolve(surface), surface);
+      expect(ReaderBackground.black.resolve(surface), const Color(0xFF000000));
+      expect(ReaderBackground.white.resolve(surface), const Color(0xFFFFFFFF));
+      expect(
+        ReaderBackground.darkGrey.resolve(surface),
+        const Color(0xFF212121),
+      );
+      expect(ReaderBackground.sepia.resolve(surface), const Color(0xFFF5EBD7));
+    });
+
+    test('missing or invalid stored background follows theme', () async {
+      SharedPreferences.setMockInitialValues({});
+      const store = ReaderSettingsStore();
+      expect((await store.load()).background, ReaderBackground.theme);
+
+      SharedPreferences.setMockInitialValues({
+        ReaderSettingsStore.backgroundKey: 'invalid',
+      });
+      expect((await store.load()).background, ReaderBackground.theme);
+    });
+
+    test('persists background in the shared preference key', () async {
+      SharedPreferences.setMockInitialValues({});
+      const store = ReaderSettingsStore();
+      await store.saveBackground(ReaderBackground.darkGrey);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString(ReaderSettingsStore.backgroundKey),
+        ReaderBackground.darkGrey.prefsValue,
+      );
+      expect((await store.load()).background, ReaderBackground.darkGrey);
+    });
+  });
+
   group('ReaderRuntimeState', () {
     test('applySettingsSnapshot updates settings and rebuilds spread keys', () {
       final state = ReaderRuntimeState()..applyImages(['a', 'b', 'c', 'd']);
+      expect(state.background, ReaderBackground.theme);
 
       state.applySettingsSnapshot(
         const ReaderSettingsSnapshot(
@@ -158,6 +198,7 @@ void main() {
           filterEnabled: true,
           filterColor: ReaderFilterColor.black,
           filterStrength: 0.6,
+          background: ReaderBackground.sepia,
           pageIndicator: true,
           pinchToZoom: true,
         ),
@@ -174,6 +215,7 @@ void main() {
       expect(state.filterEnabled, isTrue);
       expect(state.filterColor, ReaderFilterColor.black);
       expect(state.filterStrength, 0.6);
+      expect(state.background, ReaderBackground.sepia);
       expect(state.pageIndicator, isTrue);
       expect(state.pinchToZoom, isTrue);
       expect(state.readerSpreadSize, 2);
@@ -394,18 +436,25 @@ void main() {
         await controller.toggleFilter(true);
         await controller.updateFilterColor(ReaderFilterColor.black);
         await controller.updateFilterStrength(0.7);
+        await controller.updateBackground(ReaderBackground.darkGrey);
 
         expect(runtimeState.filterEnabled, isTrue);
         expect(runtimeState.filterColor, ReaderFilterColor.black);
         expect(runtimeState.filterStrength, 0.7);
+        expect(runtimeState.background, ReaderBackground.darkGrey);
         expect(prefs.getBool(ReaderSettingsStore.filterEnabledKey), isTrue);
         expect(
           prefs.getString(ReaderSettingsStore.filterColorKey),
           ReaderFilterColor.black.prefsValue,
         );
         expect(prefs.getDouble(ReaderSettingsStore.filterStrengthKey), 0.7);
+        expect(
+          prefs.getString(ReaderSettingsStore.backgroundKey),
+          ReaderBackground.darkGrey.prefsValue,
+        );
         expect(logEvents, contains('Reader filter toggled'));
         expect(logEvents, contains('Reader filter color changed'));
+        expect(logEvents, contains('Reader background changed'));
       },
     );
   });
@@ -643,6 +692,33 @@ void main() {
       expect(prefs.getBool(ReaderSettingsStore.pageIndicatorKey), isTrue);
       expect(prefs.getBool(ReaderSettingsStore.pinchToZoomKey), isTrue);
     });
+
+    test('loads, persists, and notifies background changes', () async {
+      SharedPreferences.setMockInitialValues({
+        ReaderSettingsStore.backgroundKey: ReaderBackground.sepia.prefsValue,
+      });
+      final controller = ReadingSettingsController(
+        sourceService: sl<SourceSettingsGateway>(),
+      );
+      addTearDown(controller.dispose);
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+
+      expect(controller.background, ReaderBackground.theme);
+      await controller.loadSettings();
+      expect(controller.background, ReaderBackground.sepia);
+      expect(notifications, 1);
+
+      await controller.updateBackground(ReaderBackground.darkGrey);
+      expect(controller.background, ReaderBackground.darkGrey);
+      expect(notifications, 2);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString(ReaderSettingsStore.backgroundKey),
+        ReaderBackground.darkGrey.prefsValue,
+      );
+    });
   });
 
   group('ReaderSettingsContent', () {
@@ -671,6 +747,7 @@ void main() {
               filterEnabled: true,
               filterColor: ReaderFilterColor.yellow,
               filterStrength: 0.3,
+              background: ReaderBackground.theme,
               sourceImageQuality: ReaderSourceImageQualitySnapshot.defaults,
               onReaderModeChanged: (value) => selectedMode = value,
               onDoublePageModeChanged: (_) {},
@@ -682,6 +759,7 @@ void main() {
               onPageIndicatorChanged: (_) {},
               onCustomBrightnessChanged: (_) {},
               onBrightnessChanged: (_) {},
+              onBackgroundChanged: (_) {},
               onFilterEnabledChanged: (_) {},
               onFilterColorChanged: (value) => selectedColor = value,
               onFilterStrengthChanged: (_) {},

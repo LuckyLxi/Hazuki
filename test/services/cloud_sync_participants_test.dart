@@ -223,6 +223,7 @@ void main() {
       SharedPreferences.setMockInitialValues({
         ...localSettings,
         ReaderSettingsStore.tapToTurnPageKey: false,
+        ReaderSettingsStore.backgroundKey: 'black',
       });
       final database = HazukiDatabase.memory();
       addTearDown(database.close);
@@ -242,6 +243,7 @@ void main() {
         expect(exportedData, isNot(contains(key)));
       }
       expect(exportedData[ReaderSettingsStore.tapToTurnPageKey], isFalse);
+      expect(exportedData[ReaderSettingsStore.backgroundKey], 'black');
 
       final remoteData = <String, Object>{
         ReaderSettingsStore.readingModeKey: 'right_to_left',
@@ -250,6 +252,7 @@ void main() {
         ReaderSettingsStore.filterColorKey: 'black',
         ReaderSettingsStore.filterStrengthKey: 0.9,
         ReaderSettingsStore.tapToTurnPageKey: true,
+        ReaderSettingsStore.backgroundKey: 'white',
       };
       final localMergeSnapshot = await participant.captureMergeSnapshot();
       await participant.mergeRemote(
@@ -263,11 +266,16 @@ void main() {
         expect(prefs.get(entry.key), entry.value);
       }
       expect(prefs.getBool(ReaderSettingsStore.tapToTurnPageKey), isTrue);
+      expect(prefs.getString(ReaderSettingsStore.backgroundKey), 'white');
 
       final restoreResult = await participant.restoreSnapshot(
         jsonEncode({
           'version': 2,
-          'data': {...remoteData, ReaderSettingsStore.tapToTurnPageKey: false},
+          'data': {
+            ...remoteData,
+            ReaderSettingsStore.tapToTurnPageKey: false,
+            ReaderSettingsStore.backgroundKey: 'sepia',
+          },
         }),
       );
       prefs = await SharedPreferences.getInstance();
@@ -276,6 +284,7 @@ void main() {
         expect(restoreResult.skippedKeys, contains(entry.key));
       }
       expect(prefs.getBool(ReaderSettingsStore.tapToTurnPageKey), isFalse);
+      expect(prefs.getString(ReaderSettingsStore.backgroundKey), 'sepia');
     },
   );
 

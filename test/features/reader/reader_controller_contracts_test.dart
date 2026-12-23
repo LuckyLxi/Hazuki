@@ -13,6 +13,7 @@ import 'package:hazuki/features/reader/support/reader_image_pipeline_controller.
 import 'package:hazuki/features/reader/support/reader_settings_controller.dart';
 import 'package:hazuki/features/reader/support/reader_zoom_controller.dart';
 import 'package:hazuki/services/source/source_capabilities.dart';
+import 'package:hazuki/shared/reading/reader_background.dart';
 import 'package:hazuki/shared/reading/reader_filter_color.dart';
 import 'package:hazuki/shared/reading/reader_mode.dart';
 import 'package:hazuki/shared/reading/reader_settings_store.dart';
@@ -31,6 +32,7 @@ class _SettingsState extends Fake implements ReaderSettingsState {
   ReaderMode readerMode = ReaderMode.rightToLeft;
   @override
   bool doublePageMode = true;
+  ReaderBackground background = ReaderBackground.theme;
   @override
   bool pinchToZoom = true;
   @override
@@ -52,12 +54,14 @@ class _SettingsState extends Fake implements ReaderSettingsState {
     bool? filterEnabled,
     ReaderFilterColor? filterColor,
     double? filterStrength,
+    ReaderBackground? background,
     bool? pageIndicator,
     bool? pinchToZoom,
   }) {
     events.add('state');
     if (readerMode != null) this.readerMode = readerMode;
     if (doublePageMode != null) this.doublePageMode = doublePageMode;
+    if (background != null) this.background = background;
     if (pinchToZoom != null) this.pinchToZoom = pinchToZoom;
   }
 }
@@ -230,6 +234,17 @@ void main() {
       await settings.togglePinchToZoom(false);
       expect(events.last, 'pinch:0');
       pinchSync.complete();
+    });
+
+    test('persists background updates through the settings state', () async {
+      await settings.updateBackground(ReaderBackground.darkGrey);
+
+      expect(state.background, ReaderBackground.darkGrey);
+      expect(
+        prefs.getString(ReaderSettingsStore.backgroundKey),
+        ReaderBackground.darkGrey.prefsValue,
+      );
+      expect(events, ['state', 'log']);
     });
   });
 

@@ -791,14 +791,21 @@ class _ReaderPageState extends State<_ReaderChapterPage>
   @override
   Widget build(BuildContext context) {
     final readerTheme = _resolveReaderTheme(context);
+    final canvasColor = _runtimeState.background.resolve(
+      readerTheme.colorScheme.surface,
+    );
 
     if (_runtimeState.loadingImages) {
-      return ReaderLoadingStateView(theme: readerTheme);
+      return ReaderLoadingStateView(
+        theme: readerTheme,
+        background: _runtimeState.background,
+      );
     }
 
     if (_runtimeState.loadImagesError != null) {
       return ReaderErrorStateView(
         theme: readerTheme,
+        background: _runtimeState.background,
         message: _runtimeState.loadImagesError!,
         retryLabel: l10n(context).commonRetry,
         onRetry: () {
@@ -812,6 +819,7 @@ class _ReaderPageState extends State<_ReaderChapterPage>
     if (_runtimeState.images.isEmpty) {
       return ReaderEmptyStateView(
         theme: readerTheme,
+        background: _runtimeState.background,
         message: l10n(context).readerCurrentChapterNoImages,
       );
     }
@@ -823,7 +831,7 @@ class _ReaderPageState extends State<_ReaderChapterPage>
       curve: Curves.easeOutCubic,
       child: Scaffold(
         key: _scaffoldKey,
-        backgroundColor: readerTheme.colorScheme.surface,
+        backgroundColor: canvasColor,
         endDrawerEnableOpenDragGesture: false,
         onEndDrawerChanged: widget.onSettingsDrawerChanged,
         endDrawer: _buildReaderSettingsDrawer(readerTheme),
@@ -938,6 +946,7 @@ class _ReaderPageState extends State<_ReaderChapterPage>
       readerTheme: readerTheme,
       runtimeState: _runtimeState,
       onReaderModeChanged: _settingsController.updateReaderMode,
+      onBackgroundChanged: _settingsController.updateBackground,
       onDoublePageModeChanged: _settingsController.toggleDoublePageMode,
       onTapToTurnPageChanged: _runtimeState.readerMode == ReaderMode.rightToLeft
           ? _settingsController.toggleTapToTurnPage

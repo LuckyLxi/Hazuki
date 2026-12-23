@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import 'package:hazuki/shared/reading/reader_background.dart';
 import 'package:hazuki/shared/reading/reader_filter_color.dart';
 import 'package:hazuki/shared/reading/reader_mode.dart';
 
@@ -26,6 +27,7 @@ abstract interface class ReaderSettingsState {
     bool? filterEnabled,
     ReaderFilterColor? filterColor,
     double? filterStrength,
+    ReaderBackground? background,
     bool? pageIndicator,
     bool? pinchToZoom,
   });

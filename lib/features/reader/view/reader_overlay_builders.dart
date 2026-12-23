@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'package:hazuki/shared/reading/reader_background.dart';
 import 'package:hazuki/shared/reading/reader_filter_color.dart';
 import 'package:hazuki/shared/reading/reader_mode.dart';
 import 'package:hazuki/features/reader/state/reader_runtime_state.dart';
@@ -66,6 +67,7 @@ Widget buildReaderSettingsDrawer({
   required ThemeData readerTheme,
   required ReaderRuntimeState runtimeState,
   required ValueChanged<ReaderMode?> onReaderModeChanged,
+  required ValueChanged<ReaderBackground> onBackgroundChanged,
   required ValueChanged<bool> onDoublePageModeChanged,
   required ValueChanged<bool>? onTapToTurnPageChanged,
   required ValueChanged<bool> onVolumeButtonTurnPageChanged,
@@ -110,6 +112,7 @@ Widget buildReaderSettingsDrawer({
                 child: ReaderSettingsContent(
                   surface: ReaderSettingsSurface.drawer,
                   readerMode: runtimeState.readerMode,
+                  background: runtimeState.background,
                   doublePageMode: runtimeState.doublePageMode,
                   tapToTurnPage: runtimeState.tapToTurnPage,
                   volumeButtonTurnPage: runtimeState.volumeButtonTurnPage,
@@ -123,6 +126,7 @@ Widget buildReaderSettingsDrawer({
                   filterColor: runtimeState.filterColor,
                   filterStrength: runtimeState.filterStrength,
                   onReaderModeChanged: onReaderModeChanged,
+                  onBackgroundChanged: onBackgroundChanged,
                   onDoublePageModeChanged: onDoublePageModeChanged,
                   onTapToTurnPageChanged: onTapToTurnPageChanged,
                   onVolumeButtonTurnPageChanged: onVolumeButtonTurnPageChanged,

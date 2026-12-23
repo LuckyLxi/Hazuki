@@ -1,11 +1,18 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hazuki/features/reader/state/reader_runtime_state.dart';
 import 'package:hazuki/features/reader/support/reader_display_session.dart';
 import 'package:hazuki/features/reader/support/reader_settings_controller.dart';
 import 'package:hazuki/shared/reading/reader_settings_store.dart';
+import 'package:hazuki/l10n/app_localizations.dart';
+import 'package:hazuki/l10n/l10n.dart';
+import 'package:hazuki/shared/reading/reader_background.dart';
+import 'package:hazuki/shared/reading/reader_filter_color.dart';
 import 'package:hazuki/shared/reading/reader_mode.dart';
+import 'package:hazuki/shared/reading/reader_source_image_quality_settings.dart';
+import 'package:hazuki/widgets/reader_settings_content.dart';
 
 class _Display extends ReaderDisplayController {
   _Display() : super(const MethodChannel('test/settings-display'));
@@ -39,6 +46,53 @@ class _Display extends ReaderDisplayController {
   Future<void> restore({required String sessionId}) async {
     restored.add(sessionId);
   }
+}
+
+Widget _buildReaderSettings({
+  required ReaderSettingsSurface surface,
+  required ReaderBackground background,
+  required ValueChanged<ReaderBackground> onBackgroundChanged,
+}) {
+  return MaterialApp(
+    locale: const Locale('zh'),
+    localizationsDelegates: hazukiLocalizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    home: Scaffold(
+      body: ReaderSettingsContent(
+        surface: surface,
+        readerMode: ReaderMode.topToBottom,
+        background: background,
+        doublePageMode: false,
+        tapToTurnPage: false,
+        volumeButtonTurnPage: false,
+        pinchToZoom: false,
+        immersiveMode: true,
+        keepScreenOn: true,
+        pageIndicator: false,
+        customBrightness: false,
+        brightnessValue: 0.5,
+        filterEnabled: false,
+        filterColor: ReaderFilterColor.yellow,
+        filterStrength: 0.3,
+        sourceImageQuality: ReaderSourceImageQualitySnapshot.defaults,
+        onReaderModeChanged: (_) {},
+        onDoublePageModeChanged: (_) {},
+        onTapToTurnPageChanged: (_) {},
+        onVolumeButtonTurnPageChanged: (_) {},
+        onPinchToZoomChanged: (_) {},
+        onImmersiveModeChanged: (_) {},
+        onKeepScreenOnChanged: (_) {},
+        onPageIndicatorChanged: (_) {},
+        onCustomBrightnessChanged: (_) {},
+        onBrightnessChanged: (_) {},
+        onBackgroundChanged: onBackgroundChanged,
+        onFilterEnabledChanged: (_) {},
+        onFilterColorChanged: (_) {},
+        onFilterStrengthChanged: (_) {},
+        onSourceImageQualityChanged: (_) {},
+      ),
+    ),
+  );
 }
 
 void main() {
@@ -134,4 +188,70 @@ void main() {
       expect(display.restored, ['reader-settings']);
     },
   );
+
+  for (final surface in ReaderSettingsSurface.values) {
+    testWidgets(
+      'background picker lists five presets and applies immediately on ${surface.name}',
+      (tester) async {
+        var current = ReaderBackground.theme;
+        final selected = <ReaderBackground>[];
+        await tester.pumpWidget(
+          StatefulBuilder(
+            builder: (context, setState) => _buildReaderSettings(
+              surface: surface,
+              background: current,
+              onBackgroundChanged: (value) {
+                selected.add(value);
+                setState(() => current = value);
+              },
+            ),
+          ),
+        );
+
+        final tile = find.byKey(
+          const ValueKey<String>('reader-background-setting'),
+        );
+        expect(tile, findsOneWidget);
+        expect(find.text('跟随主题'), findsOneWidget);
+
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+
+        final dialog = find.byType(SimpleDialog);
+        expect(dialog, findsOneWidget);
+        expect(
+          find.descendant(
+            of: dialog,
+            matching: find.byType(SimpleDialogOption),
+          ),
+          findsNWidgets(ReaderBackground.values.length),
+        );
+        for (final option in ReaderBackground.values) {
+          expect(
+            find.byKey(
+              ValueKey<String>('reader-background-option-${option.name}'),
+            ),
+            findsOneWidget,
+          );
+        }
+        expect(
+          find.descendant(of: dialog, matching: find.byType(Slider)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: dialog, matching: find.byType(TextField)),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('reader-background-option-sepia')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(selected, [ReaderBackground.sepia]);
+        expect(find.byType(SimpleDialog), findsNothing);
+        expect(find.text('护眼色'), findsOneWidget);
+      },
+    );
+  }
 }

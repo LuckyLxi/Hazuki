@@ -739,6 +739,12 @@
       "value": {}
     }
   },
+  "readingBackgroundTitle": "阅读背景",
+  "readingBackgroundFollowTheme": "跟随主题",
+  "readingBackgroundPureBlack": "纯黑",
+  "readingBackgroundPureWhite": "纯白",
+  "readingBackgroundDarkGrey": "深灰",
+  "readingBackgroundSepia": "护眼色",
   "readingPageIndicatorTitle": "页数指示器",
   "readingPageIndicatorSubtitle": "在阅读器左下角显示第几话与当前页数/总页数",
   "readingPinchToZoomTitle": "图片缩放",

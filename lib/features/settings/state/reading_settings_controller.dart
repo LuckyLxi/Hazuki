@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import 'package:hazuki/shared/reading/reader_mode.dart';
 import 'package:hazuki/shared/reading/reader_settings_store.dart';
+import 'package:hazuki/shared/reading/reader_background.dart';
 import 'package:hazuki/shared/reading/reader_filter_color.dart';
 import 'package:hazuki/shared/reading/reader_source_image_quality_settings.dart';
 import 'package:hazuki/services/source/source_capabilities.dart';
@@ -34,6 +35,7 @@ class ReadingSettingsController extends ChangeNotifier {
   bool filterEnabled = ReaderSettingsStore.defaultFilterEnabled;
   ReaderFilterColor filterColor = ReaderSettingsStore.defaultFilterColor;
   double filterStrength = ReaderSettingsStore.defaultFilterStrength;
+  ReaderBackground background = ReaderSettingsStore.defaultBackground;
   bool pageIndicator = ReaderSettingsStore.defaultPageIndicator;
   bool pinchToZoom = ReaderSettingsStore.defaultPinchToZoom;
   bool restorePagePosition = ReaderSettingsStore.defaultRestorePagePosition;
@@ -66,6 +68,7 @@ class ReadingSettingsController extends ChangeNotifier {
     filterEnabled = settings.filterEnabled;
     filterColor = settings.filterColor;
     filterStrength = settings.filterStrength;
+    background = settings.background;
     pageIndicator = settings.pageIndicator;
     pinchToZoom = settings.pinchToZoom;
     restorePagePosition = restorePage;
@@ -135,6 +138,12 @@ class ReadingSettingsController extends ChangeNotifier {
     filterColor = value;
     _notify();
     await _settingsStore.saveFilterColor(value);
+  }
+
+  Future<void> updateBackground(ReaderBackground value) async {
+    background = value;
+    _notify();
+    await _settingsStore.saveBackground(value);
   }
 
   Future<void> updateFilterStrength(double value) async {

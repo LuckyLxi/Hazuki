@@ -66,6 +66,7 @@ class _ReadingSettingsPageState extends State<ReadingSettingsPage> {
                       location: SourcePluginActionLocation.reading,
                     ),
               readerMode: _controller.readerMode,
+              background: _controller.background,
               doublePageMode: _controller.doublePageMode,
               tapToTurnPage: _controller.tapToTurnPage,
               volumeButtonTurnPage: _controller.volumeButtonTurnPage,
@@ -81,6 +82,7 @@ class _ReadingSettingsPageState extends State<ReadingSettingsPage> {
               filterStrength: _controller.filterStrength,
               sourceImageQuality: _controller.sourceImageQuality,
               onReaderModeChanged: _controller.updateReaderMode,
+              onBackgroundChanged: _controller.updateBackground,
               onDoublePageModeChanged: _controller.toggleDoublePageMode,
               onTapToTurnPageChanged:
                   _controller.readerMode == ReaderMode.rightToLeft

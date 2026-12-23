@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/preferences/hazuki_preference_keys.dart';
+import 'reader_background.dart';
 import 'reader_filter_color.dart';
 import 'reader_mode.dart';
 
@@ -20,6 +21,7 @@ class ReaderSettingsSnapshot {
     required this.filterEnabled,
     required this.filterColor,
     required this.filterStrength,
+    required this.background,
     required this.pageIndicator,
     required this.pinchToZoom,
   });
@@ -35,6 +37,7 @@ class ReaderSettingsSnapshot {
   final bool filterEnabled;
   final ReaderFilterColor filterColor;
   final double filterStrength;
+  final ReaderBackground background;
   final bool pageIndicator;
   final bool pinchToZoom;
 }
@@ -56,6 +59,7 @@ class ReaderSettingsStore {
   static const String filterColorKey = hazukiReaderFilterColorPreferenceKey;
   static const String filterStrengthKey =
       hazukiReaderFilterStrengthPreferenceKey;
+  static const String backgroundKey = hazukiReaderBackgroundPreferenceKey;
   static const String pageIndicatorKey = 'reader_page_indicator';
   static const String pinchToZoomKey = 'reader_pinch_to_zoom';
   static const String restorePagePositionKey = 'reader_restore_page_position';
@@ -73,6 +77,7 @@ class ReaderSettingsStore {
   static const bool defaultFilterEnabled = false;
   static const ReaderFilterColor defaultFilterColor = ReaderFilterColor.yellow;
   static const double defaultFilterStrength = 0.3;
+  static const ReaderBackground defaultBackground = ReaderBackground.theme;
   static const bool defaultPageIndicator = false;
   static const bool defaultPinchToZoom = false;
   static const bool defaultRestorePagePosition = false;
@@ -97,6 +102,7 @@ class ReaderSettingsStore {
       filterStrength: normalizeFilterStrength(
         prefs.getDouble(filterStrengthKey) ?? defaultFilterStrength,
       ),
+      background: readerBackgroundFromRaw(prefs.getString(backgroundKey)),
       pageIndicator: prefs.getBool(pageIndicatorKey) ?? defaultPageIndicator,
       pinchToZoom: prefs.getBool(pinchToZoomKey) ?? defaultPinchToZoom,
     );
@@ -144,6 +150,10 @@ class ReaderSettingsStore {
 
   Future<void> saveFilterStrength(double value) {
     return _saveDouble(filterStrengthKey, normalizeFilterStrength(value));
+  }
+
+  Future<void> saveBackground(ReaderBackground value) {
+    return _saveString(backgroundKey, value.prefsValue);
   }
 
   Future<void> savePageIndicator(bool value) {

@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:hazuki/services/source/plugins/source_plugin_buttons.dart';
 
 import 'package:hazuki/l10n/l10n.dart';
+import 'package:hazuki/shared/reading/reader_background.dart';
 import 'package:hazuki/shared/reading/reader_filter_color.dart';
 import 'package:hazuki/shared/reading/reader_mode.dart';
 import 'package:hazuki/shared/reading/reader_source_image_quality_settings.dart';
@@ -49,6 +52,8 @@ class ReaderSettingsContent extends StatelessWidget {
     this.pageFooter,
     this.restorePagePosition = false,
     this.onRestorePagePositionChanged,
+    required this.background,
+    required this.onBackgroundChanged,
   });
 
   final ReaderSettingsSurface surface;
@@ -89,6 +94,8 @@ class ReaderSettingsContent extends StatelessWidget {
 
   /// 为空时不显示该开关。
   final ValueChanged<bool>? onRestorePagePositionChanged;
+  final ReaderBackground background;
+  final ValueChanged<ReaderBackground> onBackgroundChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -106,6 +113,7 @@ class ReaderSettingsContent extends StatelessWidget {
         _PageSettingsGroup(
           children: [
             _buildPageReaderModeTile(context),
+            _buildBackgroundTile(context),
             SwitchListTile(
               secondary: const Icon(Icons.auto_stories_outlined),
               title: Text(l10n(context).readingDoublePageModeTitle),
@@ -234,6 +242,7 @@ class ReaderSettingsContent extends StatelessWidget {
             theme: theme,
             children: [
               _buildDrawerReaderModeSection(context),
+              _buildBackgroundTile(context),
               const Divider(height: 1),
               SwitchListTile(
                 secondary: const Icon(Icons.auto_stories_outlined),
@@ -345,6 +354,92 @@ class ReaderSettingsContent extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  Widget _buildBackgroundTile(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListTile(
+      key: const ValueKey<String>('reader-background-setting'),
+      leading: const Icon(Icons.wallpaper_outlined),
+      title: Text(l10n(context).readingBackgroundTitle),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _ReaderBackgroundSwatch(
+            color: background.resolve(theme.colorScheme.surface),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            _backgroundLabel(context, background),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+      onTap: () => unawaited(_showBackgroundDialog(context)),
+    );
+  }
+
+  Future<void> _showBackgroundDialog(BuildContext context) async {
+    final onChanged = onBackgroundChanged;
+    final current = background;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final theme = Theme.of(dialogContext);
+        return SimpleDialog(
+          title: Text(l10n(dialogContext).readingBackgroundTitle),
+          children: [
+            for (final option in ReaderBackground.values)
+              SimpleDialogOption(
+                key: ValueKey<String>(
+                  'reader-background-option-${option.name}',
+                ),
+                onPressed: () {
+                  onChanged(option);
+                  Navigator.of(dialogContext).pop();
+                },
+                child: Row(
+                  children: [
+                    _ReaderBackgroundSwatch(
+                      color: option.resolve(theme.colorScheme.surface),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        _backgroundLabel(dialogContext, option),
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          fontWeight: option == current
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                    if (option == current)
+                      Icon(
+                        Icons.check_circle_rounded,
+                        size: 20,
+                        color: theme.colorScheme.primary,
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  String _backgroundLabel(BuildContext context, ReaderBackground value) {
+    final strings = l10n(context);
+    return switch (value) {
+      ReaderBackground.theme => strings.readingBackgroundFollowTheme,
+      ReaderBackground.black => strings.readingBackgroundPureBlack,
+      ReaderBackground.white => strings.readingBackgroundPureWhite,
+      ReaderBackground.darkGrey => strings.readingBackgroundDarkGrey,
+      ReaderBackground.sepia => strings.readingBackgroundSepia,
+    };
   }
 
   Widget _buildWindowsShortcutsTile(BuildContext context) {
@@ -857,6 +952,25 @@ class _ReaderModeOption extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ReaderBackgroundSwatch extends StatelessWidget {
+  const _ReaderBackgroundSwatch({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 22,
+      height: 22,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
       ),
     );
   }

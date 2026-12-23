@@ -136,13 +136,19 @@ class ReaderOverlayHost extends StatelessWidget {
     final controls = Positioned.fill(
       child: RepaintBoundary(child: Stack(children: overlays)),
     );
+    final canvasColor = runtimeState.background.resolve(
+      readerTheme.colorScheme.surface,
+    );
     if (!HazukiLiquidGlass.isAvailable) {
-      return Stack(children: [content, controls]);
+      return ColoredBox(
+        color: canvasColor,
+        child: Stack(children: [content, controls]),
+      );
     }
     // Keep reading content below all control surfaces. The outer Material
     // scaffold continues to own the settings drawer and keyboard focus.
     return GlassScaffold(
-      backgroundColor: readerTheme.colorScheme.surface,
+      backgroundColor: canvasColor,
       enableBackgroundSampling: false,
       enableBackdropRefraction: true,
       resizeToAvoidBottomInset: false,
