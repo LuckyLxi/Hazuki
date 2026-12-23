@@ -103,6 +103,7 @@ class _SearchResultsPageState extends State<SearchResultsPage>
   late SearchComicLayout _comicLayout;
   bool _keyboardDismissPopInProgress = false;
   bool _initialSearchPending = true;
+  Completer<void>? _initialSearchHistoryGate;
   Animation<double>? _initialSearchRouteAnimation;
 
   // Keep the first frame loading until a controller takes over the search.
@@ -112,15 +113,22 @@ class _SearchResultsPageState extends State<SearchResultsPage>
       _resultsController.searchKeyword.isEmpty &&
       _aggregateResultsController.keyword.isEmpty;
 
-  String get _searchKeyword => _waitingForInitialSearch
+  bool get _initialSearchDisplayPending => _initialSearchHistoryGate != null;
+  String get _searchKeyword =>
+      _waitingForInitialSearch || _initialSearchDisplayPending
       ? widget.initialKeyword.trim()
       : _aggregateSearchEnabled
       ? _aggregateResultsController.keyword
       : _resultsController.searchKeyword;
-  String? get _searchErrorMessage => _resultsController.searchErrorMessage;
-  List<ExploreComic> get _searchComics => _resultsController.searchComics;
+  String? get _searchErrorMessage => _initialSearchDisplayPending
+      ? null
+      : _resultsController.searchErrorMessage;
+  List<ExploreComic> get _searchComics =>
+      _initialSearchDisplayPending ? const [] : _resultsController.searchComics;
   bool get _searchLoading =>
-      _waitingForInitialSearch || _resultsController.searchLoading;
+      _waitingForInitialSearch ||
+      _initialSearchDisplayPending ||
+      _resultsController.searchLoading;
   bool get _searchLoadingMore => _resultsController.searchLoadingMore;
   String get _searchOrder => _resultsController.searchOrder;
   bool get _showKeyboardOnEnter => widget.entryIntent.showKeyboardOnEnter;
@@ -243,27 +251,26 @@ class _SearchResultsPageState extends State<SearchResultsPage>
 
   void _scheduleInitialSearch() {
     final animation = ModalRoute.of(context)?.animation;
-    if (animation == null || animation.isCompleted) {
-      unawaited(_runInitialSearch());
-      return;
+    if (animation != null &&
+        !animation.isCompleted &&
+        widget.initialKeyword.trim().isNotEmpty) {
+      // Request now, but keep result animations out of the route snapshot.
+      _initialSearchHistoryGate = Completer<void>();
+      _initialSearchRouteAnimation = animation;
+      animation.addStatusListener(_handleInitialSearchRouteStatus);
     }
-    // Fast results must not finish their entrance behind the route snapshot.
-    _initialSearchRouteAnimation = animation;
-    animation.addStatusListener(_handleInitialSearchRouteStatus);
+    unawaited(_runInitialSearch());
   }
 
   void _handleInitialSearchRouteStatus(AnimationStatus status) {
-    if (status != AnimationStatus.completed) return;
-    _initialSearchRouteAnimation?.removeStatusListener(
-      _handleInitialSearchRouteStatus,
-    );
-    _initialSearchRouteAnimation = null;
-    if (mounted) unawaited(_runInitialSearch());
+    if (status == AnimationStatus.completed) {
+      setState(_releaseInitialSearch);
+    }
   }
 
   Future<void> _runInitialSearch() async {
     try {
-      await _submitSearch();
+      await _submitSearch(historyGate: _initialSearchHistoryGate?.future);
     } finally {
       if (mounted) {
         setState(() {
@@ -273,12 +280,18 @@ class _SearchResultsPageState extends State<SearchResultsPage>
     }
   }
 
-  void _disposeSearchResultsPage() {
+  void _releaseInitialSearch() {
     _initialSearchRouteAnimation?.removeStatusListener(
       _handleInitialSearchRouteStatus,
     );
     _initialSearchRouteAnimation = null;
+    _initialSearchHistoryGate?.complete();
+    _initialSearchHistoryGate = null;
+  }
+
+  void _disposeSearchResultsPage() {
     _submissionCoordinator.invalidate();
+    _releaseInitialSearch();
     _focusCoordinator.primaryFocusNode.removeListener(
       _handleSearchFocusChanged,
     );
@@ -449,7 +462,10 @@ class _SearchResultsPageState extends State<SearchResultsPage>
     Navigator.of(context).pop();
   }
 
-  Future<void> _submitSearch({String? submittedText}) async {
+  Future<void> _submitSearch({
+    String? submittedText,
+    Future<void>? historyGate,
+  }) async {
     _idExtractController.hide();
     final activeController = _focusCoordinator.activeController;
     final rawKeyword = submittedText ?? activeController.text;
@@ -475,6 +491,7 @@ class _SearchResultsPageState extends State<SearchResultsPage>
       aggregate: _aggregateSearchEnabled,
       activeSourceKey: (_sourceService.activeSourceKey ?? ''),
       messages: searchMessages(context),
+      historyGate: historyGate,
     );
   }
 
@@ -647,7 +664,8 @@ class _SearchResultsPageState extends State<SearchResultsPage>
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
           children: [
             SearchResultsStateView(
-              searchKeyword: _waitingForInitialSearch
+              searchKeyword:
+                  _waitingForInitialSearch || _initialSearchDisplayPending
                   ? widget.initialKeyword.trim()
                   : _resultsController.searchKeyword,
               searchLoading: true,

@@ -143,6 +143,26 @@ void main() {
   );
 
   test(
+    'ID fallback during entrance records history once after entry',
+    () async {
+      final entrance = Completer<void>();
+      final pending = coordinator.submit(
+        keyword: '12345',
+        aggregate: false,
+        activeSourceKey: 'jm',
+        messages: messages,
+        historyGate: entrance.future,
+      );
+      details.completeError(StateError('missing comic'));
+      await Future<void>.delayed(Duration.zero);
+      expect(events, ['search:12345']);
+      entrance.complete();
+      await pending;
+      expect(events, ['search:12345', 'history:12345']);
+    },
+  );
+
+  test(
     'closing an ID interaction ends loading without keyword fallback',
     () async {
       final pending = submit('12345');

@@ -32,6 +32,7 @@ class SearchSubmissionCoordinator {
     required bool aggregate,
     required String activeSourceKey,
     required SearchMessages messages,
+    Future<void>? historyGate,
   }) async {
     final generation = ++_generation;
     results.stopPending(SourceTaskStopReason.superseded);
@@ -50,10 +51,12 @@ class SearchSubmissionCoordinator {
     final token = comicId == null
         ? null
         : results.prepareDirectIdLookup(keyword);
-    bool current() =>
+    bool currentSubmission() =>
         isActive() &&
         generation == _generation &&
-        (sourceService.activeSourceKey ?? '') == activeSourceKey &&
+        (sourceService.activeSourceKey ?? '') == activeSourceKey;
+    bool current() =>
+        currentSubmission() &&
         (token == null || results.isCurrentRequest(token));
 
     if (comicId != null) {
@@ -70,6 +73,10 @@ class SearchSubmissionCoordinator {
           cover: details.cover,
           sourceKey: details.sourceKey,
         );
+        if (historyGate != null) {
+          await historyGate;
+          if (!current()) return;
+        }
         await recordHistory(keyword);
         if (!current()) return;
         await openComic(comic);
@@ -84,13 +91,19 @@ class SearchSubmissionCoordinator {
       }
     }
     if (!current()) return;
-    await recordHistory(keyword);
-    if (!current()) return;
-    if (token != null) results.finishDirectIdLookup(token);
-    if (aggregate) {
-      await aggregateResults.search(messages, keyword);
-    } else {
-      await results.search(messages, keyword: keyword, page: 1);
+    if (historyGate == null) {
+      await recordHistory(keyword);
+      if (!current()) return;
     }
+    if (token != null) results.finishDirectIdLookup(token);
+    final search = aggregate
+        ? aggregateResults.search(messages, keyword)
+        : results.search(messages, keyword: keyword, page: 1);
+    if (historyGate != null) {
+      // A keyword fallback starts a new request within the same submission.
+      await historyGate;
+      if (currentSubmission()) await recordHistory(keyword);
+    }
+    await search;
   }
 }
