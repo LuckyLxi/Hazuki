@@ -106,6 +106,7 @@ class _PrivacySettingsPageState extends State<PrivacySettingsPage> {
     if (!service.isEnabled) {
       await Navigator.of(context).push<bool>(
         MaterialPageRoute<bool>(
+          allowSnapshotting: false,
           builder: (_) => PasswordLockIntroPage(service: service),
         ),
       );

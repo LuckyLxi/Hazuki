@@ -148,6 +148,7 @@ class _AboutPageState extends State<AboutPage> {
     unawaited(
       Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
+          allowSnapshotting: false,
           builder: (_) => Theme(
             data: theme.copyWith(
               appBarTheme: theme.appBarTheme.copyWith(

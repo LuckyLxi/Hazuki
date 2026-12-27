@@ -238,6 +238,7 @@ class _SourcePluginsPageState extends State<SourcePluginsPage> {
           Navigator.push(
             context,
             MaterialPageRoute<void>(
+              allowSnapshotting: false,
               builder: (_) =>
                   SourcePluginSettingsPage(gateway: _manager, id: id),
             ),

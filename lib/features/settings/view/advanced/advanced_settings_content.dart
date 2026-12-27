@@ -138,9 +138,12 @@ class AdvancedSettingsContent extends StatelessWidget {
               subtitle: Text(strings.advancedDebugSubtitle),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () {
-                Navigator.of(
-                  context,
-                ).push(MaterialPageRoute<void>(builder: logsPageBuilder));
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    allowSnapshotting: false,
+                    builder: logsPageBuilder,
+                  ),
+                );
               },
             ),
           ]),

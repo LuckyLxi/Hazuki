@@ -45,7 +45,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(_isSnapshotting('Detail'), isTrue);
-      expect(_isSnapshotting('Search'), isTrue);
+      expect(_isSnapshotting('Search'), isFalse);
       await tester.pumpAndSettle();
       expect(_isSnapshotting('Detail'), isFalse);
       expect(_isSnapshotting('Search'), isFalse);
@@ -54,7 +54,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(_isSnapshotting('Detail'), isTrue);
-      expect(_isSnapshotting('Search'), isTrue);
+      expect(_isSnapshotting('Search'), isFalse);
       await tester.pumpAndSettle();
       expect(_isSnapshotting('Detail'), isFalse);
 
@@ -146,7 +146,7 @@ void main() {
     await tester.pumpWidget(_app());
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
     navigator.push(
-      buildSearchEntryPageRoute<void>(
+      buildSnapshottingPageRoute<void>(
         builder: (_) => const Scaffold(body: Text('Search')),
       ),
     );
@@ -175,7 +175,7 @@ void main() {
     final homeElement = tester.element(find.text('Home'));
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
     navigator.push(
-      buildSearchEntryPageRoute<void>(
+      buildSnapshottingPageRoute<void>(
         builder: (_) => const Scaffold(body: Text('Search')),
       ),
     );
@@ -215,7 +215,7 @@ void main() {
     await tester.pumpWidget(_app(background: hero('Home', Alignment.topLeft)));
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
     navigator.push(
-      buildSearchEntryPageRoute<void>(
+      buildSnapshottingPageRoute<void>(
         builder: (_) => Scaffold(
           key: const ValueKey('search-page'),
           body: hero('Search', Alignment.bottomRight),

@@ -33,6 +33,7 @@ Route<void> buildComicDetailDestinationRoute(
       : buildSnapshottingPageRoute<void>(
           builder: builder,
           skipEntrance: skipEntrance,
+          allowSnapshotting: false,
         );
 }
 

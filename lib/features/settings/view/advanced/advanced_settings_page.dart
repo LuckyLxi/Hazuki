@@ -126,6 +126,7 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
   Future<void> _openComicSourceEditor() async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
+        allowSnapshotting: false,
         builder: (_) => ComicSourceEditorPage(sourceService: _sourceService),
       ),
     );

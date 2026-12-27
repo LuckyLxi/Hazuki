@@ -84,7 +84,9 @@ class _MangaTranslationSettingsPageState
   }
 
   void _open(WidgetBuilder builder) => unawaited(
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: builder)),
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(allowSnapshotting: false, builder: builder)),
   );
 
   void _openUsage() => _open(

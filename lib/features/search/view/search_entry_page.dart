@@ -59,10 +59,8 @@ class _SearchEntryPageState extends State<SearchEntryPage>
   SearchHistoryService get _historyService => widget.historyService;
 
   List<String> _historyList = <String>[];
-  Animation<double>? _initialDataLoadRouteAnimation;
   bool _historyEditMode = false;
   bool _historyExpanded = false;
-  bool _initialDataLoadScheduled = false;
   bool _aggregateSearchEnabled = false;
   SearchComicLayout _comicLayout = SearchComicLayout.list;
   bool _keyboardDismissPopInProgress = false;
@@ -77,6 +75,7 @@ class _SearchEntryPageState extends State<SearchEntryPage>
     _focusCoordinator.primaryFocusNode.addListener(_handleSearchFocusChanged);
     _historyService.addListener(_handleHistoryChanged);
     unawaited(_loadHistory());
+    unawaited(_loadInitialData());
   }
 
   @override
@@ -87,16 +86,10 @@ class _SearchEntryPageState extends State<SearchEntryPage>
       showKeyboard: widget.autoFocusOnOpen,
       forceShowKeyboard: true,
     );
-    _scheduleInitialDataLoadAfterRouteAnimation();
   }
 
   @override
   void dispose() {
-    final routeAnimation = _initialDataLoadRouteAnimation;
-    if (routeAnimation != null) {
-      routeAnimation.removeStatusListener(_handleInitialDataLoadRouteStatus);
-      _initialDataLoadRouteAnimation = null;
-    }
     _focusCoordinator.primaryFocusNode.removeListener(
       _handleSearchFocusChanged,
     );
@@ -143,36 +136,6 @@ class _SearchEntryPageState extends State<SearchEntryPage>
     }
     _keyboardDismissPopInProgress = false;
     Navigator.of(context).pop();
-  }
-
-  void _scheduleInitialDataLoadAfterRouteAnimation() {
-    if (_initialDataLoadScheduled || !mounted) {
-      return;
-    }
-    _initialDataLoadScheduled = true;
-    final animation = ModalRoute.of(context)?.animation;
-    if (animation == null || animation.isCompleted) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          unawaited(_loadInitialData());
-        }
-      });
-      return;
-    }
-    _initialDataLoadRouteAnimation = animation;
-    animation.addStatusListener(_handleInitialDataLoadRouteStatus);
-  }
-
-  void _handleInitialDataLoadRouteStatus(AnimationStatus status) {
-    if (status != AnimationStatus.completed) {
-      return;
-    }
-    final animation = _initialDataLoadRouteAnimation;
-    animation?.removeStatusListener(_handleInitialDataLoadRouteStatus);
-    _initialDataLoadRouteAnimation = null;
-    if (mounted) {
-      unawaited(_loadInitialData());
-    }
   }
 
   Future<void> _loadInitialData() async {

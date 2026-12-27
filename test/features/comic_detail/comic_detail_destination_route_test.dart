@@ -47,6 +47,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1));
       final route = ModalRoute.of(tester.element(find.text(destination)))!;
       expect(route, isA<CupertinoPageRoute<void>>());
+      expect((route as PageRoute<void>).allowSnapshotting, isFalse);
       expect(detailRoute.canTransitionTo(route), isTrue);
       expect(route.transitionDuration, const Duration(milliseconds: 500));
       expect(

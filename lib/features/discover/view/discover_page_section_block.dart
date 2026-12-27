@@ -76,8 +76,11 @@ class _DiscoverSectionBlockState extends State<DiscoverSectionBlock> {
     final strings = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final placeholderColor = theme.colorScheme.surfaceContainerHighest;
-    final useWindowsLayout =
-        Theme.of(context).platform == TargetPlatform.windows;
+    final useWindowsLayout = theme.platform == TargetPlatform.windows;
+    final useCupertinoTransition =
+        useWindowsLayout ||
+        theme.platform == TargetPlatform.android ||
+        theme.platform == TargetPlatform.iOS;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 20),
@@ -103,8 +106,11 @@ class _DiscoverSectionBlockState extends State<DiscoverSectionBlock> {
                       taskControl: widget.taskControl,
                     );
                     Navigator.of(context).push(
-                      useWindowsLayout
-                          ? buildSnapshottingPageRoute<void>(builder: buildPage)
+                      useCupertinoTransition
+                          ? buildSnapshottingPageRoute<void>(
+                              builder: buildPage,
+                              allowSnapshotting: false,
+                            )
                           : MaterialPageRoute<void>(builder: buildPage),
                     );
                   },

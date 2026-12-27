@@ -110,9 +110,12 @@ class _UnifiedLogsViewState extends State<UnifiedLogsView> {
   void _openLog(Map<String, dynamic> log) {
     FocusManager.instance.primaryFocus?.unfocus();
     unawaited(
-      Navigator.of(
-        context,
-      ).push(MaterialPageRoute<void>(builder: (_) => LogDetailPage(log: log))),
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          allowSnapshotting: false,
+          builder: (_) => LogDetailPage(log: log),
+        ),
+      ),
     );
   }
 

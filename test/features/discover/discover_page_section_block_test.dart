@@ -108,6 +108,31 @@ void main() {
     );
   });
 
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    testWidgets('$platform view more uses the search transition', (
+      tester,
+    ) async {
+      final observer = _RecordingNavigatorObserver();
+      await tester.pumpWidget(
+        _buildSubject(
+          layout: DiscoverSectionLayout.horizontal,
+          platform: platform,
+          navigatorObservers: [observer],
+        ),
+      );
+
+      await tester.tap(find.byType(TextButton));
+      await tester.pumpAndSettle();
+
+      expect(observer.latestRoute, isA<CupertinoPageRoute<void>>());
+      expect(
+        (observer.latestRoute as PageRoute<void>).allowSnapshotting,
+        isFalse,
+      );
+      expect(find.byType(DiscoverSectionPage), findsOneWidget);
+    });
+  }
+
   testWidgets(
     'Windows view more reuses the search transition and adaptive cover wall',
     (tester) async {
@@ -124,6 +149,10 @@ void main() {
       await tester.pump();
 
       expect(observer.latestRoute, isA<CupertinoPageRoute<void>>());
+      expect(
+        (observer.latestRoute as PageRoute<void>).allowSnapshotting,
+        isFalse,
+      );
       await tester.pumpAndSettle();
       expect(find.byType(DiscoverSectionPage), findsOneWidget);
       final grid = tester.widget<SliverGrid>(find.byType(SliverGrid));

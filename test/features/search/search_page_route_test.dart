@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hazuki/features/search/search.dart';
 
 void main() {
-  testWidgets('search route snapshots only the entering page', (tester) async {
+  testWidgets('search route stays live on enter and exit', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
@@ -32,11 +32,11 @@ void main() {
 
     final route = ModalRoute.of(tester.element(find.text('Search')))!;
     expect(route, isA<CupertinoPageRoute<void>>());
-    expect((route as PageRoute<void>).allowSnapshotting, isTrue);
+    expect((route as PageRoute<void>).allowSnapshotting, isFalse);
     expect(route.transitionDuration, const Duration(milliseconds: 500));
     expect(route.reverseTransitionDuration, const Duration(milliseconds: 500));
     expect(_isSnapshotting(find.text('Home')), isFalse);
-    expect(_isSnapshotting(find.text('Search')), isTrue);
+    expect(_isSnapshotting(find.text('Search')), isFalse);
     final searchSlides = tester.widgetList<SlideTransition>(
       find.ancestor(
         of: find.text('Search'),
@@ -64,7 +64,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1));
 
     expect(_isSnapshotting(find.text('Home')), isFalse);
-    expect(_isSnapshotting(find.text('Search')), isTrue);
+    expect(_isSnapshotting(find.text('Search')), isFalse);
 
     await tester.pumpAndSettle();
     expect(find.text('Home'), findsOneWidget);

@@ -61,6 +61,7 @@ class _PasswordLockIntroPageState extends State<PasswordLockIntroPage> {
                   onPressed: () async {
                     final enabled = await Navigator.of(context).push<bool>(
                       MaterialPageRoute<bool>(
+                        allowSnapshotting: false,
                         builder: (_) =>
                             PasswordLockSetupPage(service: widget.service),
                       ),

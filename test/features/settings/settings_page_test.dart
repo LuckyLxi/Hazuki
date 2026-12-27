@@ -148,6 +148,12 @@ void main() {
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         await openTile(strings.settingsAdvancedTitle);
+        expect(
+          ModalRoute.of(
+            tester.element(find.byType(AdvancedSettingsPage)),
+          )!.allowSnapshotting,
+          isFalse,
+        );
         final advanced = tester.widget<AdvancedSettingsPage>(
           find.byType(AdvancedSettingsPage),
         );
@@ -155,6 +161,12 @@ void main() {
         expect(advanced.sourcePlugins, same(plugins));
         expect(advanced.softwareUpdateService, same(update));
         await openTile(strings.advancedDebugTitle);
+        expect(
+          ModalRoute.of(
+            tester.element(find.byType(LogsPage)),
+          )!.allowSnapshotting,
+          isFalse,
+        );
         expect(
           tester.widget<LogsPage>(find.byType(LogsPage)).debugGateway,
           same(debug),

@@ -85,7 +85,9 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   void _open(WidgetBuilder builder) {
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: builder));
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(allowSnapshotting: false, builder: builder));
   }
 
   @override

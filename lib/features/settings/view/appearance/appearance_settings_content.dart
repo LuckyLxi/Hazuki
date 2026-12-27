@@ -536,6 +536,7 @@ class _AppearanceSettingsContentState extends State<AppearanceSettingsContent> {
               onTap: () async {
                 await Navigator.of(context).push(
                   MaterialPageRoute<void>(
+                    allowSnapshotting: false,
                     builder: (_) => DisplayModeSettingsPage(
                       currentDisplayModeRaw: settings.displayModeRaw,
                       onDisplayModeChanged: (displayModeRaw) {
