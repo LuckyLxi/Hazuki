@@ -8,6 +8,8 @@
 // None of these widgets are part of the public API.
 // ignore_for_file: deprecated_member_use
 
+import 'dart:async' show Timer;
+
 import 'package:flutter/cupertino.dart';
 
 import '../../../constants/glass_defaults.dart';
@@ -16,7 +18,11 @@ import '../../../types/glass_quality.dart';
 import '../../../utils/draggable_indicator_physics.dart';
 import '../../utils/glass_localizations.dart';
 import '../../../utils/glass_spring.dart';
+import '../../../utils/indicator_jelly.dart';
+import '../../../utils/indicator_lens.dart';
 import '../../../theme/glass_theme.dart';
+import '../../../theme/glass_theme_data.dart';
+import '../../../theme/glass_theme_helpers.dart';
 import '../../../widgets/interactive/glass_button.dart';
 import '../../../widgets/shared/adaptive_glass.dart';
 import '../../../widgets/shared/animated_glass_indicator.dart';
@@ -24,6 +30,7 @@ import '../../../widgets/shared/inherited_liquid_glass.dart';
 import '../../../widgets/surfaces/shared/tab_bar_types.dart'
     show MaskingQuality, JellyClipper;
 import '../../../widgets/surfaces/shared/glass_search_bar_config.dart';
+import 'lens_content_warp.dart';
 import 'tab_bar_drag_gesture_mixin.dart';
 
 // =============================================================================
@@ -85,7 +92,8 @@ class DismissPill extends StatelessWidget {
       settings:
           settings?.copyWith(glassColor: safeColor ?? settings?.glassColor) ??
               (safeColor != null
-                  ? LiquidGlassSettings(glassColor: safeColor)
+                  ? GlassThemeHelpers.resolveSettings(context)
+                      .copyWith(glassColor: safeColor)
                   : null),
       shape: LiquidRoundedRectangle(borderRadius: barBorderRadius),
       icon: cancelIcon ??
@@ -131,6 +139,8 @@ class SearchableTabIndicator extends StatefulWidget {
     this.indicatorColor,
     this.indicatorSettings,
     this.indicatorPinchStrength = 0.4,
+    this.indicatorJelly,
+    this.lensOptics,
     this.backgroundKey,
     this.collapsedLogoBuilder,
     this.indicatorExpansion =
@@ -144,6 +154,7 @@ class SearchableTabIndicator extends StatefulWidget {
     required this.enableBackgroundAnimation,
     required this.backgroundPressScale,
     this.platformViewBackdrop = false,
+    this.showDuringDragWhenHidden = false,
     this.collapsedSemanticLabel,
     super.key,
   });
@@ -151,6 +162,11 @@ class SearchableTabIndicator extends StatefulWidget {
   final int tabIndex;
   final int tabCount;
   final bool visible;
+
+  /// When `true` and [visible] is `false` (for example because
+  /// `extraButton.selected == true`), the glass indicator lens still inflates
+  /// while the user actively drags across the tab pill.
+  final bool showDuringDragWhenHidden;
   final Widget childUnselected;
   final Widget Function(BuildContext, double, Alignment) selectedTabBuilder;
   final Color? indicatorColor;
@@ -158,6 +174,18 @@ class SearchableTabIndicator extends StatefulWidget {
 
   /// Maximum concave lens pinch strength. Forwarded to [AnimatedGlassIndicator].
   final double indicatorPinchStrength;
+
+  /// Physics of the native iOS jelly that stretches the indicator while it
+  /// travels and squishes it when it lands.
+  ///
+  /// Defaults to [IndicatorJellyPhysics.native], measured from UIKit. Change
+  /// single values with [IndicatorJellyPhysics.copyWith], or pass
+  /// [IndicatorJellyPhysics.disabled] for the classic velocity squash.
+  final IndicatorJellyPhysics? indicatorJelly;
+
+  /// Native lens optics, or null for the single-pass refraction. The host
+  /// passes them only where [TabIndicator.supportsNativeLens] holds.
+  final IndicatorLensOptics? lensOptics;
   final ValueChanged<int> onTabChanged;
   final GlassQuality quality;
   final GlassQuality? backgroundQuality;
@@ -216,6 +244,8 @@ class SearchableTabIndicator extends StatefulWidget {
 
 class SearchableTabIndicatorState extends State<SearchableTabIndicator>
     with TabDragGestureMixin<SearchableTabIndicator> {
+  static final Matrix4 _noVelocitySquash = Matrix4.identity();
+
   // ── Mixin interface ────────────────────────────────────────────────────────
   @override
   int get tabCount => widget.tabCount;
@@ -224,11 +254,27 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
   @override
   bool get isPlatformViewBackdrop => widget.platformViewBackdrop;
   @override
+  bool get enableBarPlatterMotion =>
+      !widget.isSearchActive &&
+      widget.enableBackgroundAnimation &&
+      (widget.backgroundPressScale ?? 1.04) != 1.0;
+  @override
   void notifyTabChanged(int index) => widget.onTabChanged(index);
 
   /// RepaintBoundary key for the merged icon layer, so the premium indicator can
   /// refract the icons (capturable) over a PlatformView.
   final GlobalKey _iconLayerKey = GlobalKey();
+  final GlobalKey _unselectedTabsKey = GlobalKey();
+
+  /// Room around the bar for the lifted lens and its content warp, which
+  /// reach past the bar's edges.
+  static const double _kLensBleed = 24.0;
+
+  IndicatorLensOptics? get _nativeLens {
+    if (widget.passthroughOverPlatformView) return null;
+    final optics = widget.lensOptics;
+    return optics != null && optics.enabled ? optics : null;
+  }
 
   // Cached shape to avoid recreation on every animation frame
   late LiquidRoundedRectangle _barShape =
@@ -326,33 +372,42 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
     // (4 px) to produce concentric nested arcs (100 − 4 = 96). An explicit
     // indicatorBorderRadius always takes priority.
     const indicatorPadding = 4.0;
+    // The native lens is a capsule at rest and lifted alike.
     final indicatorRadius = widget.indicatorBorderRadius ??
-        (widget.barBorderRadius >= GlassDefaults.capsuleRadius
+        (widget.barBorderRadius >= GlassDefaults.capsuleRadius ||
+                _nativeLens != null
             ? GlassDefaults.capsuleRadius
             : (widget.barBorderRadius - indicatorPadding).clamp(
                 0.0,
                 GlassDefaults.capsuleRadius,
               ));
 
-    // Lateral sway: the bar body subtly follows the interactive pill during
-    // horizontal drags, mimicking iOS 26 bottom bar physics. The SpringBuilder
-    // animates the offset back to 0.0 when the drag ends.
+    final barPressScale = widget.enableBackgroundAnimation
+        ? (widget.backgroundPressScale ?? 1.04)
+        : 1.0;
+    final enablePlatterMotion = barPressScale != 1.0;
+
+    // Outer platter physics calibrated against iOS 27 UITabBar (_UIFlexInteraction):
+    // - Press scale (1.04×) with 320 ms snappy rise and 360 ms bouncy release.
+    // - Position-damped in-bounds horizontal drift (~0.9–2.6 pt) via LiquidStretch,
+    //   held steady while the finger stays down.
+    // - Rubber-band edge overdrag past [0, width] via barSwayOffset.
     return SpringBuilder(
-      spring: GlassSpring.smooth(
-        duration: const Duration(milliseconds: 250),
-      ),
+      spring: tabIsDragging
+          ? TabDragGestureMixin.kPlatterTrackingSpring
+          : TabDragGestureMixin.kPlatterReleaseSpring,
       value: barSwayOffset,
       builder: (context, swayValue, _) {
         return Transform.translate(
           offset: Offset(swayValue, 0),
           child: LiquidStretch(
-            interactionScale: widget.enableBackgroundAnimation
-                ? (widget.backgroundPressScale ?? 1.04)
-                : 1.0,
+            interactionScale: barPressScale,
             stretch:
-                0.0, // stretch disabled on platformViewBackdrop to prevent BackdropFilter pixel-snap jitter
-            resistance: 0.08,
-            anchorStretch: false, // Tab bars use jelly-follow, not anchored
+                enablePlatterMotion ? TabDragGestureMixin.kPlatterStretch : 0.0,
+            resistance: TabDragGestureMixin.kPlatterResistance,
+            anchorStretch: false,
+            pressSpring: TabDragGestureMixin.kPlatterPressSpring,
+            releaseSpring: TabDragGestureMixin.kPlatterReleaseSpring,
             child: Listener(
               onPointerDown: (e) => onBarPointerDown(e.position),
               onPointerUp: (e) => onBarPointerUp(e.position),
@@ -378,65 +433,87 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
                   active: tabIsDragging,
                   builder: (context, value, velocity, child) {
                     final alignment = Alignment(value, 0);
-                    return SpringBuilder(
-                      spring: GlassSpring.snappy(
-                        duration: const Duration(milliseconds: 300),
-                      ),
-                      value: widget.visible &&
-                              (tabIsDown ||
-                                  tabIsDragging ||
-                                  (alignment.x - targetAlignment).abs() > 0.05)
-                          ? 1.0
-                          : 0.0,
-                      builder: (context, thickness, _) {
-                        if (thickness < 0.01 &&
-                            !widget.visible &&
-                            widget.maskingQuality == MaskingQuality.high) {
-                          return Container(
-                            height: widget.barHeight,
-                            decoration: ShapeDecoration(shape: _barShape),
-                            child: AdaptiveGlass.grouped(
-                              quality:
-                                  widget.backgroundQuality ?? widget.quality,
-                              platformViewBackdrop: widget.platformViewBackdrop,
-                              shape: _barShape,
-                              child: Container(
-                                padding: widget.tabPadding,
-                                child: widget.childUnselected,
-                              ),
-                            ),
-                          );
-                        }
+                    final effectiveVisible = widget.visible ||
+                        (widget.showDuringDragWhenHidden && tabIsDragging);
+                    // Native iOS jelly (see IndicatorJellyPhysics).
+                    final jellyPhysics =
+                        widget.indicatorJelly ?? IndicatorJellyPhysics.native;
+                    return IndicatorJellyBuilder(
+                      target: tabXAlign,
+                      lead: value,
+                      itemCount: widget.tabCount,
+                      dragging: tabIsDragging,
+                      usePointVelocity: true,
+                      physics: jellyPhysics,
+                      builder: (context, nativeJelly, _) {
+                        final jelly = jellyPhysics.enabled ? nativeJelly : null;
+                        return SpringBuilder(
+                          spring: GlassSpring.snappy(
+                            duration: const Duration(milliseconds: 300),
+                          ),
+                          value: effectiveVisible &&
+                                  (tabIsDown ||
+                                      tabIsDragging ||
+                                      (alignment.x - targetAlignment).abs() >
+                                          0.05)
+                              ? 1.0
+                              : 0.0,
+                          builder: (context, thickness, _) {
+                            if (thickness < 0.01 &&
+                                !effectiveVisible &&
+                                widget.maskingQuality == MaskingQuality.high) {
+                              return _buildSimple(
+                                alignment: alignment,
+                                targetAlignment: Alignment(targetAlignment, 0),
+                                thickness: 0.0,
+                                velocity: 0.0,
+                                indicatorRadius: indicatorRadius,
+                                indicatorColor: indicatorColor,
+                                effectiveVisible: false,
+                              );
+                            }
 
-                        final jellyTransform =
-                            DraggableIndicatorPhysics.buildJellyTransform(
-                          velocity: Offset(velocity, 0),
-                          maxDistortion: 0.8,
-                          velocityScale: 10,
-                        );
+                            final jellyTransform = jelly != null
+                                ? _noVelocitySquash
+                                : DraggableIndicatorPhysics.buildJellyTransform(
+                                    velocity: Offset(velocity, 0),
+                                    maxDistortion: 0.8,
+                                    velocityScale: 10,
+                                  );
 
-                        switch (widget.maskingQuality) {
-                          case MaskingQuality.off:
-                            return _buildSimple(
-                              alignment: alignment,
-                              targetAlignment: Alignment(targetAlignment, 0),
-                              thickness: thickness,
-                              velocity: velocity,
-                              indicatorRadius: indicatorRadius,
-                              indicatorColor: indicatorColor,
-                            );
-                          case MaskingQuality.high:
-                            return _buildHighQuality(
-                              alignment: alignment,
-                              thickness: thickness,
-                              velocity: velocity,
-                              jellyTransform: jellyTransform,
-                              indicatorRadius: indicatorRadius,
-                              indicatorColor: indicatorColor,
-                            );
-                        }
-                      },
-                    ); // SpringBuilder (thickness)
+                            switch (widget.maskingQuality) {
+                              case MaskingQuality.off:
+                                return _buildSimple(
+                                  alignment: alignment,
+                                  targetAlignment:
+                                      Alignment(targetAlignment, 0),
+                                  thickness: thickness,
+                                  velocity: velocity,
+                                  jelly: jelly,
+                                  indicatorRadius: indicatorRadius,
+                                  indicatorColor: indicatorColor,
+                                  effectiveVisible: effectiveVisible,
+                                );
+                              case MaskingQuality.high:
+                                return _buildHighQuality(
+                                  alignment: alignment,
+                                  thickness: thickness,
+                                  velocity: velocity,
+                                  jelly: jelly,
+                                  jellyTransform: jellyTransform,
+                                  indicatorRadius: indicatorRadius,
+                                  indicatorColor: indicatorColor,
+                                  effectiveVisible: effectiveVisible,
+                                  isResting: thickness < 0.01 &&
+                                      (alignment.x - targetAlignment).abs() <
+                                          0.001 &&
+                                      (jelly == null || jelly.isIdentity),
+                                );
+                            }
+                          },
+                        ); // SpringBuilder (thickness)
+                      }, // IndicatorJellyBuilder builder
+                    ); // IndicatorJellyBuilder
                   }, // VelocitySpringBuilder builder
                 ), // VelocitySpringBuilder
               ), // GestureDetector
@@ -499,8 +576,10 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
     required Alignment targetAlignment,
     required double thickness,
     required double velocity,
+    IndicatorJelly? jelly,
     required double indicatorRadius,
     required Color indicatorColor,
+    required bool effectiveVisible,
   }) {
     return SizedBox(
       height: widget.barHeight,
@@ -528,7 +607,10 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
                   Positioned.fill(
                     child: Container(
                       padding: widget.tabPadding,
-                      child: widget.childUnselected,
+                      child: KeyedSubtree(
+                        key: _unselectedTabsKey,
+                        child: widget.childUnselected,
+                      ),
                     ),
                   ),
                 ],
@@ -537,9 +619,10 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
           ),
 
           // Glass indicator — on top so it refracts the icon layer AND the glow beneath.
-          if (widget.visible && thickness > 0.05)
+          if (effectiveVisible && thickness > 0.05)
             AnimatedGlassIndicator(
               velocity: velocity,
+              jelly: jelly,
               itemCount: widget.tabCount,
               alignment: alignment,
               thickness: thickness,
@@ -557,7 +640,7 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
 
           // Persistent selected-icon overlay — always at TARGET position
           // so the selected icon stays vibrant (selected style) at rest.
-          if (widget.visible)
+          if (effectiveVisible)
             Positioned.fill(
               child: Align(
                 alignment: targetAlignment,
@@ -581,11 +664,66 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
     required Alignment alignment,
     required double thickness,
     required double velocity,
+    IndicatorJelly? jelly,
     required Matrix4 jellyTransform,
     required double indicatorRadius,
     required Color indicatorColor,
+    required bool effectiveVisible,
+    required bool isResting,
   }) {
     final effRadius = indicatorRadius;
+    final clipBehavior =
+        isResting ? Clip.antiAlias : Clip.antiAliasWithSaveLayer;
+    final exp = widget.indicatorExpansion.resolve(Directionality.of(context));
+    final nativeLens = _nativeLens;
+    final selectedClipper = JellyClipper(
+      itemCount: widget.tabCount,
+      alignment: alignment,
+      thickness: thickness,
+      expansion: exp,
+      transform: jellyTransform,
+      jelly: jelly,
+      borderRadius: effRadius * 2,
+    );
+    final selectedContent = Container(
+      padding: widget.tabPadding,
+      height: widget.barHeight,
+      child: widget.selectedTabBuilder(context, thickness, alignment),
+    );
+    final iconStack = Stack(
+      children: [
+        // Never a saveLayer on the inverse unselected mask: its bounds are the
+        // track, so it would crop tab badges/halos painted past the track.
+        ClipPath(
+          clipBehavior: Clip.antiAlias,
+          clipper: JellyClipper(
+            itemCount: widget.tabCount,
+            alignment: alignment,
+            thickness: thickness,
+            expansion: exp,
+            transform: jellyTransform,
+            jelly: jelly,
+            borderRadius: effRadius * 2,
+            inverse: true,
+          ),
+          child: Container(
+            padding: widget.tabPadding,
+            height: widget.barHeight,
+            child: KeyedSubtree(
+              key: _unselectedTabsKey,
+              child: widget.childUnselected,
+            ),
+          ),
+        ),
+        if (!widget.passthroughOverPlatformView && nativeLens == null)
+          ClipPath(
+            clipBehavior: clipBehavior,
+            clipper: selectedClipper,
+            child: selectedContent,
+          ),
+      ],
+    );
+
     return SizedBox(
       height: widget.barHeight,
       child: Stack(
@@ -611,13 +749,14 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
                   // 1.5. Solid Indicator Background (drawn below icons so selected icons are vibrant)
                   AnimatedGlassIndicator(
                     velocity: velocity,
+                    jelly: jelly,
                     itemCount: widget.tabCount,
                     alignment: alignment,
                     thickness: thickness,
                     quality: widget.quality,
                     indicatorColor: indicatorColor,
                     isBackgroundIndicator: false,
-                    paintBackground: true,
+                    paintBackground: effectiveVisible,
                     paintGlass: false,
                     innerBlur: widget.innerBlur,
                     padding: const EdgeInsets.all(4),
@@ -629,72 +768,28 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
                   ),
 
                   // 2. Icon Content Layer (Unselected + Selected combined for refraction)
-                  // We expand the RepaintBoundary bounds using negative Positioned
-                  // offsets matching the indicator expansion. This ensures that when
-                  // the active glass pill overshoots its bounds during a jelly animation
-                  // or stretch, it never samples outside the captured texture (which
-                  // causes extreme wrap-around chromatic aliasing on Impeller).
-                  Builder(
-                    builder: (context) {
-                      final exp = widget.indicatorExpansion
-                          .resolve(Directionality.of(context));
-                      return Positioned(
-                        top: -exp.top,
-                        bottom: -exp.bottom,
-                        left: -exp.left,
-                        right: -exp.right,
-                        child: RepaintBoundary(
-                          // Keyed so the premium indicator can refract this icon layer
-                          // (capturable) over a PlatformView.
-                          key: _iconLayerKey,
-                          child: Padding(
-                            padding: exp,
-                            child: Stack(
-                              children: [
-                                ClipPath(
-                                  clipBehavior: Clip.antiAliasWithSaveLayer,
-                                  clipper: JellyClipper(
-                                    itemCount: widget.tabCount,
-                                    alignment: alignment,
-                                    thickness: thickness,
-                                    expansion: widget.indicatorExpansion
-                                        .resolve(Directionality.of(context)),
-                                    transform: jellyTransform,
-                                    borderRadius: effRadius * 2,
-                                    inverse: true,
-                                  ),
-                                  child: Container(
-                                    padding: widget.tabPadding,
-                                    height: widget.barHeight,
-                                    child: widget.childUnselected,
-                                  ),
-                                ),
-                                if (!widget.passthroughOverPlatformView)
-                                  ClipPath(
-                                    clipBehavior: Clip.antiAliasWithSaveLayer,
-                                    clipper: JellyClipper(
-                                      itemCount: widget.tabCount,
-                                      alignment: alignment,
-                                      thickness: thickness,
-                                      expansion: widget.indicatorExpansion
-                                          .resolve(Directionality.of(context)),
-                                      transform: jellyTransform,
-                                      borderRadius: effRadius * 2,
-                                    ),
-                                    child: Container(
-                                      padding: widget.tabPadding,
-                                      height: widget.barHeight,
-                                      child: widget.selectedTabBuilder(
-                                          context, thickness, alignment),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
+                  // Only wrap in an expanded RepaintBoundary when platformViewBackdrop
+                  // is true so toImageSync() can capture bar icons without overshoot
+                  // wrap-around artifacts. Outside platform views the boundary adds an
+                  // extra GPU compositing layer with no benefit.
+                  if (widget.platformViewBackdrop)
+                    Positioned(
+                      top: -exp.top,
+                      bottom: -exp.bottom,
+                      left: -exp.left,
+                      right: -exp.right,
+                      child: RepaintBoundary(
+                        // Keyed so the premium indicator can refract this icon layer
+                        // (capturable) over a PlatformView.
+                        key: _iconLayerKey,
+                        child: Padding(
+                          padding: exp,
+                          child: iconStack,
                         ),
-                      );
-                    },
-                  ),
+                      ),
+                    )
+                  else
+                    Positioned.fill(child: iconStack),
                 ],
               ),
             ),
@@ -704,6 +799,7 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
           // the merged icon RepaintBoundary AND the glow beneath it.
           AnimatedGlassIndicator(
             velocity: velocity,
+            jelly: jelly,
             itemCount: widget.tabCount,
             alignment: alignment,
             thickness: thickness,
@@ -712,9 +808,10 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
             isBackgroundIndicator: false,
             paintBackground: false,
             paintGlass: true,
+            paintInnerShadow: nativeLens == null ? null : false,
+            lensOptics: nativeLens,
             padding: const EdgeInsets.all(4),
-            expansion:
-                widget.indicatorExpansion.resolve(Directionality.of(context)),
+            expansion: exp,
             settings: widget.indicatorSettings,
             borderRadius: indicatorRadius,
             pinchStrength: widget.indicatorPinchStrength,
@@ -727,21 +824,85 @@ class SearchableTabIndicatorState extends State<SearchableTabIndicator>
                 : widget.backgroundKey,
           ),
 
-          // 4. The selected content, lifted above the glass. Only in
+          // 4. Native lens: the selected content over the glass, warped on
+          // its own as UIKit warps `liftedContentWarpWrapper`, then the
+          // lens' inner shadow on top of it.
+          if (nativeLens != null) ...[
+            Positioned(
+              left: -_kLensBleed,
+              top: -_kLensBleed,
+              right: -_kLensBleed,
+              bottom: -_kLensBleed,
+              child: IgnorePointer(
+                child: LensContentWarp(
+                  optics: nativeLens,
+                  lift: thickness,
+                  clipBehavior: clipBehavior,
+                  backdrop: GlassTheme.brightnessOf(context) == Brightness.dark
+                      ? const Color(0xFF2A2A2C)
+                      : const Color(0xFFF5F5F7),
+                  lensGeometry: (size) {
+                    final lens = selectedClipper.lensGeometry(
+                      Size(
+                        size.width - 2 * _kLensBleed,
+                        size.height - 2 * _kLensBleed,
+                      ),
+                    );
+                    return (
+                      rrect: lens.rrect.shift(
+                        const Offset(_kLensBleed, _kLensBleed),
+                      ),
+                      transform: Matrix4.translationValues(
+                        _kLensBleed,
+                        _kLensBleed,
+                        0,
+                      )
+                        ..multiply(lens.transform)
+                        ..translateByDouble(-_kLensBleed, -_kLensBleed, 0, 1),
+                    );
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(_kLensBleed),
+                    child: selectedContent,
+                  ),
+                ),
+              ),
+            ),
+            if (thickness > 0.05)
+              AnimatedGlassIndicator(
+                velocity: velocity,
+                jelly: jelly,
+                itemCount: widget.tabCount,
+                alignment: alignment,
+                thickness: thickness,
+                quality: widget.quality,
+                indicatorColor: indicatorColor,
+                isBackgroundIndicator: false,
+                paintBackground: false,
+                paintGlass: false,
+                paintInnerShadow: true,
+                padding: const EdgeInsets.all(4),
+                expansion: exp,
+                settings: widget.indicatorSettings,
+                borderRadius: indicatorRadius,
+              ),
+          ],
+
+          // 5. The selected content, lifted above the glass. Only in
           // passthrough: the pill's body is see-through there, so this copy
           // cannot live under it (see [passthroughOverPlatformView]).
           if (widget.passthroughOverPlatformView)
             Positioned.fill(
               child: IgnorePointer(
                 child: ClipPath(
-                  clipBehavior: Clip.antiAliasWithSaveLayer,
+                  clipBehavior: clipBehavior,
                   clipper: JellyClipper(
                     itemCount: widget.tabCount,
                     alignment: alignment,
                     thickness: thickness,
-                    expansion: widget.indicatorExpansion
-                        .resolve(Directionality.of(context)),
+                    expansion: exp,
                     transform: jellyTransform,
+                    jelly: jelly,
                     borderRadius: indicatorRadius * 2,
                   ),
                   child: Container(
@@ -828,15 +989,35 @@ class SearchPill extends StatefulWidget {
 }
 
 class SearchPillState extends State<SearchPill> {
-  late final TextEditingController _controller;
-  late final FocusNode _focusNode;
+  // Preserve the same text-input client when the pill crosses the width
+  // threshold and moves the field from the hidden compact tree to the glass.
+  final _textFieldKey = GlobalKey();
+  late TextEditingController _controller;
+  late FocusNode _focusNode;
   bool _ownsController = false;
   bool _ownsFocusNode = false;
+  Timer? _autoFocusTimer;
 
   // Tracks whether the × clear button should be visible.
   bool _hasText = false;
   // Tracks focus so the outer bar can show/hide the dismiss pill.
   bool _hasFocus = false;
+
+  void _cancelAutoFocusTimer() {
+    _autoFocusTimer?.cancel();
+    _autoFocusTimer = null;
+  }
+
+  void _scheduleAutoFocus() {
+    _cancelAutoFocusTimer();
+    // Request focus after one render frame so the pill has committed its first
+    // expanded layout before the IME is attached. 60 ms sits comfortably above
+    // a single 120 Hz vsync (~8 ms) and below the ~100 ms perception threshold.
+    _autoFocusTimer = Timer(const Duration(milliseconds: 60), () {
+      _autoFocusTimer = null;
+      if (mounted && widget.isActive) _focusNode.requestFocus();
+    });
+  }
 
   @override
   void initState() {
@@ -855,17 +1036,12 @@ class SearchPillState extends State<SearchPill> {
     }
 
     _hasText = _controller.text.isNotEmpty;
+    _hasFocus = _focusNode.hasFocus;
     _controller.addListener(_onTextChanged);
     _focusNode.addListener(_onFocusChanged);
 
     if (widget.isActive && widget.config.autoFocusOnExpand) {
-      // Already active on first build — request focus after one frame so the
-      // AnimatedContainer has committed its initial expanded layout.
-      // 60 ms is enough for a single vsync cycle at 60-120 Hz while still
-      // feeling instant to the user (well under the ~100 ms perception threshold).
-      Future.delayed(const Duration(milliseconds: 60), () {
-        if (mounted && widget.isActive) _focusNode.requestFocus();
-      });
+      _scheduleAutoFocus();
     }
   }
 
@@ -877,27 +1053,60 @@ class SearchPillState extends State<SearchPill> {
   @override
   void didUpdateWidget(covariant SearchPill oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.config.controller != oldWidget.config.controller) {
+      _controller.removeListener(_onTextChanged);
+      if (_ownsController) _controller.dispose();
+      if (widget.config.controller != null) {
+        _controller = widget.config.controller!;
+        _ownsController = false;
+      } else {
+        _controller = TextEditingController();
+        _ownsController = true;
+      }
+      _hasText = _controller.text.isNotEmpty;
+      _controller.addListener(_onTextChanged);
+    }
+    if (widget.config.focusNode != oldWidget.config.focusNode) {
+      _focusNode.removeListener(_onFocusChanged);
+      if (_ownsFocusNode) _focusNode.dispose();
+      if (widget.config.focusNode != null) {
+        _focusNode = widget.config.focusNode!;
+        _ownsFocusNode = false;
+      } else {
+        _focusNode = FocusNode();
+        _ownsFocusNode = true;
+      }
+      final nextHasFocus = _focusNode.hasFocus;
+      _focusNode.addListener(_onFocusChanged);
+      if (nextHasFocus != _hasFocus) {
+        _hasFocus = nextHasFocus;
+        final cb = widget.onFocusChanged;
+        if (cb != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _hasFocus == nextHasFocus) {
+              cb(nextHasFocus);
+            }
+          });
+        }
+      }
+    }
     if (!oldWidget.isActive &&
         widget.isActive &&
         widget.config.autoFocusOnExpand) {
-      // Became active and auto-focus is enabled — request focus after one
-      // render frame so the pill has committed its first expanded layout
-      // before the IME is attached.
-      //
-      // 60 ms sits comfortably above a single 120 Hz vsync (~8 ms) and is
-      // well below the ~100 ms human-perception threshold for "immediate".
-      Future.delayed(const Duration(milliseconds: 60), () {
-        if (mounted && widget.isActive) _focusNode.requestFocus();
-      });
+      _scheduleAutoFocus();
     } else if (oldWidget.isActive && !widget.isActive) {
-      // Dismissed — unfocus and clear.
+      // Dismissed — cancel pending auto-focus, unfocus and clear.
+      _cancelAutoFocusTimer();
       _focusNode.unfocus();
       _controller.clear();
+    } else if (!widget.config.autoFocusOnExpand) {
+      _cancelAutoFocusTimer();
     }
   }
 
   @override
   void dispose() {
+    _cancelAutoFocusTimer();
     _controller.removeListener(_onTextChanged);
     _focusNode.removeListener(_onFocusChanged);
     if (_ownsFocusNode) _focusNode.dispose();
@@ -917,11 +1126,12 @@ class SearchPillState extends State<SearchPill> {
   /// non-transparent. Skips the wrapper entirely for
   /// [GlassInteractionBehavior.none] and [scaleOnly], avoiding three extra
   /// widget/render-object allocations per frame.
-  Widget _wrapWithGlow({required Widget child}) {
+  Widget _wrapWithGlow({required ShapeBorder shape, required Widget child}) {
     final effectiveColor =
         widget.interactionGlowColor ?? const Color(0x1FFFFFFF);
     if (effectiveColor.a == 0) return child;
     return GlassGlow(
+      clipper: ShapeBorderClipper(shape: shape),
       glowColor: effectiveColor,
       glowRadius: widget.interactionGlowRadius,
       glowBlurRadius: widget.interactionGlowBlurRadius,
@@ -938,10 +1148,10 @@ class SearchPillState extends State<SearchPill> {
   /// The pressed highlight: a native press brightens the whole surface and
   /// holds it wherever the finger goes, so the default renders the even lift
   /// a [GlassButton] has; a customised glow colour keeps the directional glow.
-  Widget _pressHighlight({required Widget child}) =>
+  Widget _pressHighlight({required ShapeBorder shape, required Widget child}) =>
       _nativePress && widget.nativePressHighlight
           ? PressAmbientLift(child: child)
-          : _wrapWithGlow(child: child);
+          : _wrapWithGlow(shape: shape, child: child);
 
   /// Builds a standalone shadow widget for the search pill.
   ///
@@ -1052,6 +1262,7 @@ class SearchPillState extends State<SearchPill> {
                       quality: widget.quality,
                       platformViewBackdrop: widget.platformViewBackdrop,
                       child: _pressHighlight(
+                        shape: currentShape,
                         child: Center(
                           // IconTheme ensures custom searchIcon widgets inherit
                           // the resolved color. The fallback Icon also sets
@@ -1120,6 +1331,7 @@ class SearchPillState extends State<SearchPill> {
               quality: widget.quality,
               platformViewBackdrop: widget.platformViewBackdrop,
               child: _wrapWithGlow(
+                shape: shape,
                 child: _buildExpanded(iconColor, micColor),
               ),
             ),
@@ -1248,6 +1460,7 @@ class SearchPillState extends State<SearchPill> {
           const SizedBox(width: 8),
           Expanded(
             child: CupertinoTextField(
+              key: _textFieldKey,
               controller: _controller,
               focusNode: _focusNode,
               autofocus: false,
@@ -1259,6 +1472,8 @@ class SearchPillState extends State<SearchPill> {
               keyboardType: config.keyboardType,
               autocorrect: config.autocorrect,
               enableSuggestions: config.enableSuggestions,
+              contextMenuBuilder: config.contextMenuBuilder,
+              magnifierConfiguration: config.magnifierConfiguration,
               style: effectiveTextStyle,
               // When null, Flutter's standard cursor-color resolution
               // kicks in (textSelectionTheme → Cupertino primaryColor
@@ -1343,10 +1558,11 @@ class MinimizableTrailingPill extends StatelessWidget {
   final double interactionGlowSpreadRadius;
   final double interactionGlowOpacity;
 
-  Widget _wrapWithGlow({required Widget child}) {
+  Widget _wrapWithGlow({required ShapeBorder shape, required Widget child}) {
     final effectiveColor = interactionGlowColor ?? const Color(0x1FFFFFFF);
     if (effectiveColor.a == 0) return child;
     return GlassGlow(
+      clipper: ShapeBorderClipper(shape: shape),
       glowColor: effectiveColor,
       glowRadius: interactionGlowRadius,
       glowBlurRadius: interactionGlowBlurRadius,
@@ -1400,17 +1616,24 @@ class MinimizableTrailingPill extends StatelessWidget {
             key: const ValueKey('pill-collapsed'),
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
+            // The tap is announced on the labelled node below. Without this,
+            // the detector's tap lands on an ancestor node instead.
+            excludeFromSemantics: true,
             child: Semantics(
+              // Its own node, so the label, button role and tap are not
+              // merged into an ancestor together with unrelated page content.
+              container: true,
               button: true,
               label: label,
               enabled: onTap != null,
+              onTap: onTap,
               child: AdaptiveGlass.grouped(
                 shape: currentShape,
                 quality: quality,
                 platformViewBackdrop: platformViewBackdrop,
                 child: nativePress && nativePressHighlight
                     ? PressAmbientLift(child: content)
-                    : _wrapWithGlow(child: content),
+                    : _wrapWithGlow(shape: currentShape, child: content),
               ),
             ),
           ),
@@ -1452,6 +1675,21 @@ class _PressAmbientLiftState extends State<PressAmbientLift>
     super.dispose();
   }
 
+  /// Ramps the lift up on press and back down on release.
+  ///
+  /// Pointer up / cancel are delivered to every target of the pointer-down hit
+  /// test, including one that was disposed in between (for example when the
+  /// press swaps the pill out or pops the route), so this is a no-op once the
+  /// state is unmounted and [_controller] is disposed.
+  void _setPressed(bool pressed) {
+    if (!mounted) return;
+    if (pressed) {
+      _controller.forward();
+    } else {
+      _controller.reverse();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // GlassButton's ambientBaseLight defaults: measured against a native
@@ -1459,19 +1697,32 @@ class _PressAmbientLiftState extends State<PressAmbientLift>
     final target = GlassTheme.brightnessOf(context) == Brightness.dark
         ? GlassDefaults.ambientBaseLightDark
         : GlassDefaults.ambientBaseLight;
+    // ...in the same colour GlassButton would light, so the search pill and
+    // the buttons beside it press alike on a tinted page.
+    final color =
+        GlassThemeData.of(context).glowColorsFor(context).pressLight ??
+            const Color(0xFFFFFFFF);
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) => _controller.forward(),
-      onPointerUp: (_) => _controller.reverse(),
-      onPointerCancel: (_) => _controller.reverse(),
+      onPointerDown: (_) => _setPressed(true),
+      onPointerUp: (_) => _setPressed(false),
+      onPointerCancel: (_) => _setPressed(false),
       child: Stack(
         fit: StackFit.expand,
         children: [
-          FadeTransition(
-            opacity: _controller.drive(Tween(begin: 0.0, end: target)),
-            child: const IgnorePointer(
-              child: ColoredBox(color: Color(0xFFFFFFFF)),
-            ),
+          AnimatedBuilder(
+            animation: _controller,
+            builder: (context, _) {
+              final opacity = _controller.value * target;
+              if (opacity <= 0.0) return const SizedBox.shrink();
+              return IgnorePointer(
+                child: ColoredBox(
+                  color: color.withValues(
+                    alpha: (color.a * opacity).clamp(0.0, 1.0),
+                  ),
+                ),
+              );
+            },
           ),
           widget.child,
         ],

@@ -1,9 +1,11 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/rendering.dart' show RenderIndexedStack;
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
-import 'package:flutter/widgets.dart';
 
 import '../../constants/glass_defaults.dart';
 import '../../src/engine/liquid_glass_settings.dart';
+import '../../src/widgets/surfaces/shell_chrome_barrier.dart';
 import '../../src/widgets/surfaces/vertical_bar_regions.dart';
 import '../effects/glass_materialize.dart';
 import '../overlays/glass_modal_sheet.dart';
@@ -25,6 +27,8 @@ class GlassNavBarRegistration {
     required this.showsBackButton,
     this.onBack,
     this.buttonSettings,
+    this.buttonSize,
+    this.toolbarHeight,
     @Deprecated(
       'A hoisted sheet item presents out of the hoisted capsule; the tap is '
       'no longer handed back.',
@@ -34,7 +38,15 @@ class GlassNavBarRegistration {
     this.platformViewBackdrop = false,
     this.largeTitleController,
     this.stripRowTop,
-  });
+    this.routeTitle,
+  })  : assert(
+          buttonSize == null || buttonSize > 0,
+          'buttonSize must be positive',
+        ),
+        assert(
+          toolbarHeight == null || toolbarHeight >= 0,
+          'toolbarHeight must not be negative',
+        );
 
   /// The trailing cluster items for this route.
   final List<GlassBarItem> actions;
@@ -54,6 +66,26 @@ class GlassNavBarRegistration {
 
   /// Glass settings applied to this route's pinned chrome.
   final LiquidGlassSettings? buttonSettings;
+
+  /// Diameter of standalone bar buttons (including the automatic back button
+  /// and [GlassBarItemBackground.separate], [GlassBarItemBackground.own], and
+  /// [GlassBarItemBackground.none] items), in logical pixels.
+  ///
+  /// Defaults to [GlassNavPinnedMetrics.backDiameter] (`44.0`). Shared
+  /// multi-item capsules ([GlassBarItemBackground.shared]) use
+  /// `buttonSize + (GlassNavPinnedMetrics.slot - GlassNavPinnedMetrics.backDiameter)`
+  /// (`buttonSize + 2.0`), preserving the `46 / 44` ratio.
+  ///
+  /// Ignored in iPhone Duo's vertical bar strip, where controls use
+  /// [GlassVerticalBarMetrics.controlExtent].
+  final double? buttonSize;
+
+  /// Height of the horizontal toolbar row that the pinned chrome centres
+  /// within, in logical pixels.
+  ///
+  /// Defaults to [GlassNavPinnedMetrics.toolbarHeight] (`44.0`), or
+  /// [buttonSize] when [buttonSize] is larger.
+  final double? toolbarHeight;
 
   /// No longer called: a [GlassBarItem.sheet] presents out of the hoisted
   /// capsule itself, which the shell keeps through the presentation. See
@@ -105,6 +137,16 @@ class GlassNavBarRegistration {
   /// search is open ([GlassLargeTitleController.isSearchPresented]).
   final GlassLargeTitleController? largeTitleController;
 
+  /// Plain-text title of this route for the back-button navigation history
+  /// menu of subsequent routes pushed above it.
+  ///
+  /// Automatically populated by [GlassAppBar.pinned] from plain [Text] /
+  /// [RichText] titles and from `GlassNavigationTitleScope`
+  /// (`.navigationTitle(...)`). When null, [GlassNavigationShell] falls back
+  /// to `CupertinoPageRoute.title` (including `GlassPageRoute.title`) or
+  /// [GlassNavigationShell.backHistoryTitleBuilder].
+  final String? routeTitle;
+
   /// The tappable items in [actions], with spacers removed.
   List<GlassBarActionItem> get actionItems =>
       actions.whereType<GlassBarActionItem>().toList(growable: false);
@@ -112,6 +154,194 @@ class GlassNavBarRegistration {
   /// The tappable items in [leading], with spacers removed.
   List<GlassBarActionItem> get leadingItems =>
       leading.whereType<GlassBarActionItem>().toList(growable: false);
+}
+
+/// A [NavigatorObserver] that tracks the ordered route stack for
+/// [GlassNavigationShell]'s back-button long-press navigation history menu.
+///
+/// `GlassNavigationStack` attaches one automatically. For standalone
+/// [GlassNavigationShell] setups that mix pinned (`GlassAppBar.pinned`) and
+/// unpinned routes, attach the same instance to both `Navigator.observers` and
+/// [GlassNavigationShell.historyObserver]:
+///
+/// ```dart
+/// final _historyObserver = GlassNavigationHistoryObserver();
+///
+/// CupertinoApp(
+///   navigatorObservers: [_historyObserver],
+///   builder: (context, child) => GlassNavigationShell(
+///     historyObserver: _historyObserver,
+///     child: child!,
+///   ),
+///   home: const HomeScreen(),
+/// );
+/// ```
+///
+/// When all routes in the stack use `GlassAppBar.pinned` or
+/// `GlassPinnedBarChrome`, no observer is required — [GlassNavigationShell]
+/// resolves ancestor routes directly from its route registry.
+class GlassNavigationHistoryObserver extends NavigatorObserver {
+  /// Creates a [GlassNavigationHistoryObserver].
+  GlassNavigationHistoryObserver();
+
+  final Map<NavigatorState, List<ModalRoute<dynamic>>> _stacks =
+      <NavigatorState, List<ModalRoute<dynamic>>>{};
+  final Map<Route<dynamic>, String> _routeTitles = <Route<dynamic>, String>{};
+  final Set<VoidCallback> _listeners = <VoidCallback>{};
+
+  static bool _tracks(Route<dynamic> route) =>
+      route is ModalRoute<dynamic> && route is! PopupRoute<dynamic>;
+
+  void _notify() {
+    if (_listeners.isEmpty) return;
+    for (final listener in List<VoidCallback>.of(_listeners)) {
+      listener();
+    }
+  }
+
+  /// Registers a listener invoked whenever the observed route stack or any
+  /// recorded route title changes.
+  void addHistoryListener(VoidCallback listener) => _listeners.add(listener);
+
+  /// Removes a listener previously added via [addHistoryListener].
+  void removeHistoryListener(VoidCallback listener) =>
+      _listeners.remove(listener);
+
+  void _pruneInactive() {
+    _stacks.removeWhere((nav, stack) {
+      if (!nav.mounted) return true;
+      stack.removeWhere((route) => !route.isActive);
+      return stack.isEmpty;
+    });
+    _routeTitles.removeWhere(
+      (route, _) => !route.isActive || !(route.navigator?.mounted ?? false),
+    );
+  }
+
+  /// Records or clears a plain-text title associated with [route] (for example
+  /// from `GlassNavigationTitleScope` / `.navigationTitle(...)`).
+  void setRouteTitle(Route<dynamic> route, String? title) {
+    _pruneInactive();
+    if (!route.isActive || !(route.navigator?.mounted ?? false)) {
+      if (_routeTitles.remove(route) != null) _notify();
+      return;
+    }
+    final trimmed = title?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      if (_routeTitles.remove(route) != null) _notify();
+      return;
+    }
+    if (_routeTitles[route] == trimmed) return;
+    _routeTitles[route] = trimmed;
+    _notify();
+  }
+
+  /// Returns the recorded title for [route], if any.
+  String? titleFor(Route<dynamic> route) {
+    _pruneInactive();
+    return _routeTitles[route];
+  }
+
+  /// Returns the active ancestor routes beneath [route] in its [Navigator],
+  /// ordered nearest ancestor first.
+  List<ModalRoute<dynamic>> ancestorsOf(ModalRoute<dynamic> route) {
+    _pruneInactive();
+    final nav = route.navigator;
+    if (nav == null) return const <ModalRoute<dynamic>>[];
+    final stack = _stacks[nav];
+    if (stack == null || stack.isEmpty) return const <ModalRoute<dynamic>>[];
+    final index = stack.indexOf(route);
+    if (index <= 0) return const <ModalRoute<dynamic>>[];
+    return <ModalRoute<dynamic>>[
+      for (var i = index - 1; i >= 0; i--)
+        if (stack[i].isActive) stack[i],
+    ];
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _pruneInactive();
+    final nav = route.navigator ?? navigator;
+    if (nav == null || !_tracks(route)) return;
+    final modal = route as ModalRoute<dynamic>;
+    final stack = _stacks.putIfAbsent(nav, () => <ModalRoute<dynamic>>[]);
+    stack.remove(modal);
+    if (previousRoute == null) {
+      stack.insert(0, modal);
+    } else {
+      final prevIndex = previousRoute is ModalRoute<dynamic>
+          ? stack.indexOf(previousRoute)
+          : -1;
+      if (prevIndex >= 0) {
+        stack.insert(prevIndex + 1, modal);
+      } else {
+        stack.add(modal);
+      }
+    }
+    _notify();
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    final removedTitle = _routeTitles.remove(route) != null;
+    final nav = route.navigator ?? navigator;
+    var removedRoute = false;
+    if (nav != null) {
+      final stack = _stacks[nav];
+      if (stack != null) {
+        removedRoute = stack.remove(route);
+        if (stack.isEmpty) _stacks.remove(nav);
+      }
+    } else {
+      for (final entry
+          in List<MapEntry<NavigatorState, List<ModalRoute<dynamic>>>>.of(
+        _stacks.entries,
+      )) {
+        if (entry.value.remove(route)) {
+          removedRoute = true;
+          if (entry.value.isEmpty) _stacks.remove(entry.key);
+        }
+      }
+    }
+    _pruneInactive();
+    if (removedRoute || removedTitle) _notify();
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    didPop(route, previousRoute);
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    _pruneInactive();
+    final removedTitle =
+        oldRoute != null && _routeTitles.remove(oldRoute) != null;
+    final nav = newRoute?.navigator ?? oldRoute?.navigator ?? navigator;
+    if (nav == null) {
+      if (removedTitle) _notify();
+      return;
+    }
+    final stack = _stacks.putIfAbsent(nav, () => <ModalRoute<dynamic>>[]);
+    final oldIndex =
+        oldRoute is ModalRoute<dynamic> ? stack.indexOf(oldRoute) : -1;
+    var changed = removedTitle;
+    if (newRoute != null && _tracks(newRoute)) {
+      final modal = newRoute as ModalRoute<dynamic>;
+      if (oldIndex >= 0) {
+        stack[oldIndex] = modal;
+      } else {
+        stack.remove(modal);
+        stack.add(modal);
+      }
+      changed = true;
+    } else if (oldIndex >= 0) {
+      stack.removeAt(oldIndex);
+      changed = true;
+    }
+    if (stack.isEmpty) _stacks.remove(nav);
+    if (changed) _notify();
+  }
 }
 
 /// Hosts navigation-bar glass chrome **above** the [Navigator], so it stays
@@ -156,6 +386,9 @@ class GlassNavigationShell extends StatefulWidget {
     this.swipeCommitTransition = GlassSwipeCommitTransition.effect,
     this.verticalBarBehavior = GlassVerticalBarBehavior.automatic,
     this.verticalBarCompression = GlassVerticalBarCompression.automatic,
+    this.historyObserver,
+    this.backHistoryTitleBuilder,
+    this.enableBackButtonHistoryMenu = true,
   });
 
   /// The subtree containing the [Navigator], typically the `child` handed to
@@ -208,6 +441,34 @@ class GlassNavigationShell extends StatefulWidget {
   /// only the shell sees together.
   final GlassVerticalBarCompression verticalBarCompression;
 
+  /// Optional observer tracking the full route stack for the back-button
+  /// long-press navigation history menu.
+  ///
+  /// `GlassNavigationStack` supplies one automatically. In standalone
+  /// [GlassNavigationShell] setups, omitting this still populates the history
+  /// menu from registered pinned routes; pass a [GlassNavigationHistoryObserver]
+  /// (also added to `Navigator.observers`) when the stack mixes pinned and
+  /// unpinned routes.
+  final GlassNavigationHistoryObserver? historyObserver;
+
+  /// Optional resolver for route titles shown in the back-button long-press
+  /// navigation history menu.
+  ///
+  /// When null or returning null/empty for a route, the shell falls back to
+  /// [GlassNavBarRegistration.routeTitle], `GlassNavigationTitleScope`
+  /// (`.navigationTitle(...)`), and `CupertinoPageRoute.title` (including
+  /// `GlassPageRoute.title`).
+  final String? Function(Route<dynamic> route)? backHistoryTitleBuilder;
+
+  /// Whether long-pressing (`600 ms`) the automatic back button opens a
+  /// navigation history menu listing ancestor routes, mirroring iOS
+  /// `UINavigationBar`.
+  ///
+  /// Defaults to `true`. Automatically suppressed when a route supplies a
+  /// custom `onBack` callback or when no ancestor route carries a resolvable
+  /// title.
+  final bool enableBackButtonHistoryMenu;
+
   /// The nearest enclosing shell, or null if there is none.
   static GlassNavigationShellState? maybeOf(BuildContext context) {
     return context
@@ -227,8 +488,21 @@ class GlassNavigationShell extends StatefulWidget {
 class GlassNavigationShellState extends State<GlassNavigationShell>
     with TickerProviderStateMixin {
   /// Registrations keyed by route, in registration order.
-  final Map<ModalRoute<dynamic>, GlassNavBarRegistration> _registry =
-      <ModalRoute<dynamic>, GlassNavBarRegistration>{};
+  ///
+  /// Multiple [GlassPinnedBarChrome] widgets may coexist under the same
+  /// [ModalRoute] (for example inside an [IndexedStack] within one screen);
+  /// keeping the per-registrant list lets the shell pick whichever bar is
+  /// currently onstage without an offstage sibling overwriting it.
+  final Map<ModalRoute<dynamic>, List<_RegistrantEntry>> _registry =
+      <ModalRoute<dynamic>, List<_RegistrantEntry>>{};
+
+  /// Registrants that were onstage during the most recent [_orderedEntries]
+  /// pass. When a previously hidden registrant (e.g. an inactive `IndexedStack`
+  /// or `Offstage` tab with `const` children) begins painting onstage, its
+  /// absence from this set triggers one deferred re-resolve — while multiple
+  /// simultaneously visible onstage routes (such as mid-transition or
+  /// non-opaque routes) remain a zero-cost no-op.
+  final Set<BuildContext> _onstageRegistrants = <BuildContext>{};
 
   /// Routes whose animations this shell currently listens to.
   final Set<Animation<double>> _listened = <Animation<double>>{};
@@ -241,6 +515,10 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
   /// Registrants follow this rather than reading the routes themselves, so
   /// that the bar and the shell always swap in the same frame.
   Listenable get chromeChanges => _tick;
+
+  /// The page-level modal barriers currently up, behind which the chrome is
+  /// held. See [ShellChromeBarrier].
+  final ShellChromeBarriers _chromeBarriers = ShellChromeBarriers();
 
   /// Whether a deferred notification is already queued for this frame.
   bool _notifyQueued = false;
@@ -369,10 +647,51 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
       ..addListener(_tick.notify)
       // The frame the run ends is the frame the chrome settles.
       ..addStatusListener((status) {
-        if (status == AnimationStatus.completed) _scheduleNotify();
+        if (status == AnimationStatus.completed) {
+          final routeStatus = _clockRoute?.animation?.status;
+          if (routeStatus != AnimationStatus.forward &&
+              routeStatus != AnimationStatus.reverse) {
+            _clockRoute = null;
+            _clockStatus = null;
+          }
+          _scheduleNotify();
+        }
       });
     VerticalBarRegions.instance.addListener(_onVerticalBarRegions);
     VerticalBarRegions.instance.edge.addListener(_onVerticalBarRegions);
+    widget.historyObserver?.addHistoryListener(_scheduleNotify);
+  }
+
+  @override
+  void didUpdateWidget(covariant GlassNavigationShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    var shouldNotify = false;
+    if (oldWidget.enabled != widget.enabled) {
+      if (!widget.enabled) {
+        _commitExit.stop();
+        _commitExit.reset();
+        _commitExitSnapshot = null;
+        _clock.stop();
+        _clockRoute = null;
+        _clockStatus = null;
+        _clockPending = false;
+        _clearGestureHold();
+        _dropSheetHold();
+      }
+      shouldNotify = true;
+    }
+    if (oldWidget.historyObserver != widget.historyObserver) {
+      oldWidget.historyObserver?.removeHistoryListener(_scheduleNotify);
+      widget.historyObserver?.addHistoryListener(_scheduleNotify);
+      shouldNotify = true;
+    } else if (oldWidget.enableBackButtonHistoryMenu !=
+            widget.enableBackButtonHistoryMenu ||
+        oldWidget.backHistoryTitleBuilder != widget.backHistoryTitleBuilder) {
+      shouldNotify = true;
+    }
+    if (shouldNotify) {
+      _scheduleNotify();
+    }
   }
 
   @override
@@ -403,6 +722,7 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
     final supported = debugPinningSupported ?? true;
     if (supported != _pinningSupported) {
       _pinningSupported = supported;
+      _scheduleNotify();
     }
   }
 
@@ -417,30 +737,183 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
   /// Registers or updates [route]'s pinned chrome.
   void register(
     ModalRoute<dynamic> route,
-    GlassNavBarRegistration registration,
-  ) {
-    final existing = _registry[route];
-    _registry[route] = registration;
-    if (existing == null) {
+    GlassNavBarRegistration registration, {
+    BuildContext? registrant,
+  }) {
+    final entries = _registry[route];
+    if (entries == null) {
+      _registry[route] = <_RegistrantEntry>[
+        _RegistrantEntry(registrant: registrant, registration: registration),
+      ];
       _listenTo(route.animation);
       _listenTo(route.secondaryAnimation);
       final listener =
           _clockListeners[route] = (status) => _onRouteStatus(route, status);
       route.animation?.addStatusListener(listener);
+    } else {
+      final index = entries
+          .indexWhere((entry) => identical(entry.registrant, registrant));
+      if (index >= 0) {
+        entries[index].registration = registration;
+      } else {
+        entries.add(
+          _RegistrantEntry(registrant: registrant, registration: registration),
+        );
+      }
     }
     _scheduleNotify();
   }
 
-  /// Removes [route] from the registry.
-  void unregister(ModalRoute<dynamic> route) {
-    if (_registry.remove(route) == null) return;
+  /// Removes [route] (or a specific [registrant] on [route]) from the registry.
+  void unregister(
+    ModalRoute<dynamic> route, {
+    BuildContext? registrant,
+  }) {
+    final entries = _registry[route];
+    if (entries == null) return;
+    if (registrant != null) {
+      _onstageRegistrants.remove(registrant);
+      entries.removeWhere((entry) => identical(entry.registrant, registrant));
+      if (entries.isNotEmpty) {
+        _scheduleNotify();
+        return;
+      }
+    }
+    _registry.remove(route);
     if (identical(_sheetHold?.route, route)) _dropSheetHold();
     _unlisten(route.animation);
     _unlisten(route.secondaryAnimation);
     final listener = _clockListeners.remove(route);
     if (listener != null) route.animation?.removeStatusListener(listener);
-    if (identical(_clockRoute, route)) _clockRoute = null;
+    if (identical(_clockRoute, route)) {
+      _clock.stop();
+      _clockRoute = null;
+      _clockStatus = null;
+      _clockPending = false;
+    }
     _scheduleNotify();
+  }
+
+  /// Called from [GlassPinnedBarChrome]'s paint probe when [registrant] paints
+  /// onstage.
+  ///
+  /// `IndexedStack` and `Offstage` skip painting inactive children without
+  /// rebuilding `const` subtrees; observing when a different registered bar
+  /// begins painting schedules one post-frame re-resolve at zero steady-state
+  /// cost.
+  void notifyRegistrantPainted(BuildContext registrant) {
+    if (_onstageRegistrants.contains(registrant)) return;
+    _scheduleNotify();
+  }
+
+  /// Whether [registrant] sits inside an inactive hidden branch beneath this
+  /// shell (such as an inactive [IndexedStack], `StatefulShellRoute.indexedStack`,
+  /// `CupertinoTabScaffold`, [Visibility], [Offstage], or [TickerMode] subtree),
+  /// as distinct from [route]'s own `_ModalScope` / `Overlay` machinery.
+  bool isBranchOffstage(BuildContext registrant, ModalRoute<dynamic> route) {
+    if (registrant is Element && !registrant.mounted) return true;
+    final stopAt = context;
+    final subtreeBoundary = route.subtreeContext;
+    final navContext = route.navigator?.context;
+
+    // 1. Walk from [registrant] up to `route.subtreeContext` (all widgets inside
+    // the route's page, below `_ModalScope`'s internal `Offstage` and `Overlay`'s
+    // `TickerMode`). If `subtreeContext` is not yet attached, still check
+    // `Visibility` and `RenderIndexedStack` up to `navContext`.
+    final checkPageOffstageAndTicker = subtreeBoundary != null;
+    if (_isSegmentHidden(
+      registrant,
+      stopAt: stopAt,
+      segmentStop1: subtreeBoundary,
+      segmentStop2: navContext,
+      checkOffstageAndTicker: checkPageOffstageAndTicker,
+    )) {
+      return true;
+    }
+
+    // 2. Jump past `route`'s `Navigator` (skipping `_ModalScope`'s pre-transition
+    // hero warm-up `Offstage`) and check everything between `navContext` and
+    // this shell (`StatefulShellRoute`, `CupertinoTabScaffold`, etc.).
+    if (navContext != null && !identical(navContext, stopAt)) {
+      if (navContext is Element && !navContext.mounted) return false;
+      if (_isSegmentHidden(
+        navContext,
+        stopAt: stopAt,
+        checkOffstageAndTicker: true,
+      )) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  bool _isSegmentHidden(
+    BuildContext start, {
+    required BuildContext stopAt,
+    BuildContext? segmentStop1,
+    BuildContext? segmentStop2,
+    required bool checkOffstageAndTicker,
+  }) {
+    Element? childElement = start is Element ? start : null;
+    var hidden = false;
+    start.visitAncestorElements((element) {
+      if (identical(element, stopAt) ||
+          (segmentStop1 != null && identical(element, segmentStop1)) ||
+          (segmentStop2 != null && identical(element, segmentStop2))) {
+        return false;
+      }
+      final w = element.widget;
+      if (w is Visibility && !w.visible) {
+        hidden = true;
+        return false;
+      }
+      if (checkOffstageAndTicker &&
+          ((w is Offstage && w.offstage) || (w is TickerMode && !w.enabled))) {
+        hidden = true;
+        return false;
+      }
+      if (element is MultiChildRenderObjectElement && childElement != null) {
+        final ro = element.renderObject;
+        if (ro is RenderIndexedStack) {
+          final slot = childElement!.slot;
+          if (slot is IndexedSlot && slot.index != ro.index) {
+            hidden = true;
+            return false;
+          }
+        }
+      }
+      childElement = element;
+      return true;
+    });
+    return hidden;
+  }
+
+  _RegistrantEntry? _activeEntryFor(ModalRoute<dynamic> route) {
+    final entries = _registry[route];
+    if (entries == null || entries.isEmpty) return null;
+    for (var i = entries.length - 1; i >= 0; i--) {
+      final entry = entries[i];
+      final registrant = entry.registrant;
+      if (registrant == null) {
+        if (!_isNavigatorBranchOffstage(route)) return entry;
+      } else if (!isBranchOffstage(registrant, route)) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  bool _isNavigatorBranchOffstage(ModalRoute<dynamic> route) {
+    final navContext = route.navigator?.context;
+    if (navContext == null || (navContext is Element && !navContext.mounted)) {
+      return false;
+    }
+    return _isSegmentHidden(
+      navContext,
+      stopAt: context,
+      checkOffstageAndTicker: true,
+    );
   }
 
   /// Starts [_clock] when [route]'s own transition does, if it needs one.
@@ -452,6 +925,12 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
   void _onRouteStatus(ModalRoute<dynamic> route, AnimationStatus status) {
     if (status != AnimationStatus.forward &&
         status != AnimationStatus.reverse) {
+      if (identical(_clockRoute, route) &&
+          !_clock.isAnimating &&
+          !_clockPending) {
+        _clockRoute = null;
+        _clockStatus = null;
+      }
       return;
     }
     if (route.navigator?.userGestureInProgress ?? false) return;
@@ -534,6 +1013,8 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
   /// would mutate the tree mid-frame. This mirrors the deferral used by the
   /// modal sheet morph's anchor.
   void _scheduleNotify() {
+    if (!mounted) return;
+    _cachedOrderedEntries = null;
     final phase = WidgetsBinding.instance.schedulerPhase;
     if (phase == SchedulerPhase.persistentCallbacks ||
         phase == SchedulerPhase.midFrameMicrotasks) {
@@ -543,6 +1024,7 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
       _notifyQueued = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _notifyQueued = false;
+        _cachedOrderedEntries = null;
         if (mounted) _tick.notify();
       });
     } else {
@@ -554,6 +1036,10 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
   // Ordering
   // ---------------------------------------------------------------------------
 
+  List<MapEntry<ModalRoute<dynamic>, GlassNavBarRegistration>>?
+      _cachedOrderedEntries;
+  bool _orderedEntriesResetScheduled = false;
+
   /// The registered routes ordered from topmost to bottom-most.
   ///
   /// Rank comes from `secondaryAnimation`, which measures how much a route is
@@ -561,15 +1047,28 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
   /// route being covered by a push animates toward 1. This derives stack order
   /// from the routes themselves, so no [NavigatorObserver] is needed and any
   /// Pages-API router works unchanged.
+  ///
+  /// Cached per frame so multiple [isHoisting] checks plus the overlay build in
+  /// the same frame share one traversal and sort.
   List<MapEntry<ModalRoute<dynamic>, GlassNavBarRegistration>>
       get _orderedEntries {
-    final entries = _registry.entries
-        .where((e) => _participates(e.key))
-        .toList(growable: false);
+    final cached = _cachedOrderedEntries;
+    if (cached != null) return cached;
+
+    final entries = <MapEntry<ModalRoute<dynamic>, GlassNavBarRegistration>>[];
     final insertionIndex = <ModalRoute<dynamic>, int>{};
+    _onstageRegistrants.clear();
     var i = 0;
     for (final route in _registry.keys) {
       insertionIndex[route] = i++;
+      if (!_participates(route)) continue;
+      final active = _activeEntryFor(route);
+      if (active != null) {
+        if (active.registrant != null) {
+          _onstageRegistrants.add(active.registrant!);
+        }
+        entries.add(MapEntry(route, active.registration));
+      }
     }
     entries.sort((a, b) {
       final byCoverage = _coverageOf(a.key).compareTo(_coverageOf(b.key));
@@ -577,6 +1076,14 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
       // Equally covered: the more recently pushed route is on top.
       return insertionIndex[b.key]!.compareTo(insertionIndex[a.key]!);
     });
+    _cachedOrderedEntries = entries;
+    if (!_orderedEntriesResetScheduled) {
+      _orderedEntriesResetScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _orderedEntriesResetScheduled = false;
+        _cachedOrderedEntries = null;
+      });
+    }
     return entries;
   }
 
@@ -605,8 +1112,18 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
   /// False under a presentation, even while [presentingSheetItem] is set: the
   /// chrome as a whole has been handed back, and only that item's capsule is
   /// still the shell's.
-  bool isHoisting(ModalRoute<dynamic> route) {
+  bool isHoisting(
+    ModalRoute<dynamic> route, {
+    BuildContext? registrant,
+  }) {
     if (!isActive || !_registry.containsKey(route)) return false;
+    final active = _activeEntryFor(route);
+    if (active == null) return false;
+    if (registrant != null &&
+        active.registrant != null &&
+        !identical(active.registrant, registrant)) {
+      return false;
+    }
     final ordered = _orderedEntries;
     if (ordered.isEmpty) return false;
     return !_isPresentedOver(ordered.first.key);
@@ -770,6 +1287,81 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
     _gestureHeldProgress = null;
   }
 
+  /// Resolves the ordered ancestor route entries (nearest ancestor first) for
+  /// [topRoute]'s back-button long-press history menu.
+  List<GlassNavBackHistoryEntry> _resolveBackHistory(
+    ModalRoute<dynamic> topRoute,
+    GlassNavBarRegistration topRegistration,
+    List<MapEntry<ModalRoute<dynamic>, GlassNavBarRegistration>> ordered,
+  ) {
+    if (!widget.enableBackButtonHistoryMenu ||
+        !topRegistration.showsBackButton ||
+        topRegistration.onBack != null) {
+      return const <GlassNavBackHistoryEntry>[];
+    }
+    final nav = topRoute.navigator;
+    if (nav == null) return const <GlassNavBackHistoryEntry>[];
+
+    final List<ModalRoute<dynamic>> ancestors;
+    final observer = widget.historyObserver;
+    if (observer != null) {
+      ancestors = observer.ancestorsOf(topRoute);
+    } else {
+      ancestors = <ModalRoute<dynamic>>[
+        for (var i = 1; i < ordered.length; i++)
+          if (identical(ordered[i].key.navigator, nav) &&
+              ordered[i].key.isActive)
+            ordered[i].key,
+      ];
+    }
+    if (ancestors.isEmpty) return const <GlassNavBackHistoryEntry>[];
+
+    String? rawTitleOf(ModalRoute<dynamic> route) {
+      final custom = widget.backHistoryTitleBuilder?.call(route)?.trim();
+      if (custom != null && custom.isNotEmpty) return custom;
+
+      final regTitle = _activeEntryFor(route)?.registration.routeTitle?.trim();
+      if (regTitle != null && regTitle.isNotEmpty) return regTitle;
+
+      final observed = observer?.titleFor(route)?.trim();
+      if (observed != null && observed.isNotEmpty) return observed;
+
+      if (route is CupertinoRouteTransitionMixin) {
+        final cupertinoTitle = route.title?.trim();
+        if (cupertinoTitle != null && cupertinoTitle.isNotEmpty) {
+          return cupertinoTitle;
+        }
+      }
+      return null;
+    }
+
+    final resolvedTitles = <String?>[
+      for (final route in ancestors) rawTitleOf(route),
+    ];
+    // Fall back cleanly when no ancestor carries a resolvable title rather
+    // than presenting a stack of identical "Back" rows.
+    if (!resolvedTitles.any((title) => title != null)) {
+      return const <GlassNavBackHistoryEntry>[];
+    }
+
+    final fallbackLabel = mounted
+        ? (Localizations.of<CupertinoLocalizations>(
+              context,
+              CupertinoLocalizations,
+            )?.backButtonLabel ??
+            'Back')
+        : 'Back';
+
+    return List<GlassNavBackHistoryEntry>.generate(
+      ancestors.length,
+      (i) => GlassNavBackHistoryEntry(
+        route: ancestors[i],
+        title: resolvedTitles[i] ?? fallbackLabel,
+      ),
+      growable: false,
+    );
+  }
+
   /// The chrome to render right now, or null when nothing should be shown.
   GlassNavPinnedState? resolveState() {
     if (!isActive) return null;
@@ -842,22 +1434,19 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
         ? 1.0
         : top.key.animation?.value ?? 1.0;
 
-    // A route's `animation` is a ProxyAnimation that reports itself complete
-    // at 1.0 until the navigator attaches the real controller in `didPush`,
-    // which lands *after* the route's first build — and that build is when its
-    // bar registers. Taken at face value it says a route that has not begun to
-    // move is fully entered, so the incoming chrome paints solid for one frame
-    // before dropping back to 0 and materializing: a visible flash.
+    // A pushed route's first build is Flutter's offstage one (the hero
+    // controller measures it there), and that build is when its bar
+    // registers. While offstage, a route's `animation` reports itself
+    // complete at 1.0, before its entrance has begun. Taken at face value it
+    // says a route that has not begun to move is fully entered, so the
+    // incoming chrome paints solid for one frame before dropping back to 0
+    // and materializing: a visible flash.
     //
-    // The route underneath is the witness. It is covered in lockstep with the
-    // top route's entrance, so at rest the two agree (1.0 and fully covered),
-    // and during a real transition they agree at every scrubbed value. Only
-    // the frame before the controller is attached has the top route claiming
-    // to be fully in while nothing below it has been covered at all.
-    if (below != null &&
-        progress == 1.0 &&
-        _coverageOf(below.key) == 0.0 &&
-        status == AnimationStatus.completed) {
+    // The route's own `offstage` flag is what says so. The route underneath
+    // can't: it is only covered by a route that transitions it (not by a
+    // fullscreen dialog, nor by a route pushed over a sheet), so a route
+    // that is never covered would hold the chrome at 0 for good.
+    if (top.key.offstage && status == AnimationStatus.completed) {
       progress = 0.0;
     }
 
@@ -937,6 +1526,9 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
       topRoute: top.key,
       transition: widget.effectTransition,
       holdForSheet: (item, anchor) => holdForSheet(top.key, item, anchor),
+      backHistory: settled
+          ? _resolveBackHistory(top.key, top.value, ordered)
+          : const <GlassNavBackHistoryEntry>[],
     );
 
     if (committing) {
@@ -960,6 +1552,7 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
 
   @override
   void dispose() {
+    widget.historyObserver?.removeHistoryListener(_scheduleNotify);
     VerticalBarRegions.instance.removeListener(_onVerticalBarRegions);
     VerticalBarRegions.instance.edge.removeListener(_onVerticalBarRegions);
     for (final animation in _listened) {
@@ -975,6 +1568,7 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
     _commitExit.dispose();
     _clock.dispose();
     _tick.dispose();
+    _chromeBarriers.dispose();
     super.dispose();
   }
 
@@ -1021,7 +1615,10 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
     if (_verticalBarBottom.remove(owner) != null) _scheduleNotify();
   }
 
-  void _onVerticalBarRegions() => setState(() {});
+  void _onVerticalBarRegions() {
+    if (!mounted) return;
+    setState(() {});
+  }
 
   /// The strip this shell's bars lay out in, or null where they are
   /// horizontal.
@@ -1103,11 +1700,23 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
     final verticalBar = _verticalBar = _resolveVerticalBar(context);
     return _GlassNavigationShellScope(
       state: this,
+      isActive: isActive,
       child: Stack(
         children: [
           GlassVerticalBar(
             data: verticalBar,
-            child: _mediaQueryFor(context, verticalBar, widget.child),
+            child: _mediaQueryFor(
+              context,
+              verticalBar,
+              // Around the app only, not the chrome below: an overlay opened
+              // from the chrome (a GlassBarItem.menu) portals into the
+              // chrome's own Overlay, where its own barrier already covers
+              // the capsule, so it has no hold to take on the gate.
+              ShellChromeBarrierScope(
+                barriers: _chromeBarriers,
+                child: widget.child,
+              ),
+            ),
           ),
           // The chrome gets an Overlay of its own because it deliberately sits
           // above the app's Navigator, and therefore outside the Navigator's
@@ -1118,18 +1727,36 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
           // barrier covers the page below. It is a *sibling* of the Navigator,
           // not an ancestor, so nothing inside the app resolves its root
           // overlay to this one.
+          //
+          // Being painted after the Navigator also puts the chrome above a
+          // page-level menu's dismiss barrier: out of reach of its
+          // BlockSemantics, which only drops what was painted before it, and
+          // first in line for pointers. So while such a barrier is up the
+          // gate puts the chrome behind it: hidden from screen readers, and
+          // ignoring pointers, which fall through to the barrier and close
+          // the menu. A menu portaled into this Overlay is not under the
+          // gate and keeps working. The host positions itself, so the gate gets a
+          // full-screen Stack of its own to sit above, in the Overlay's place.
           if (widget.enabled)
             Overlay.wrap(
-              child: ListenableBuilder(
-                listenable: _tick,
-                builder: (context, _) {
-                  final state = resolveState();
-                  if (state == null) return const SizedBox.shrink();
-                  return GlassVerticalBar(
-                    data: verticalBar,
-                    child: GlassNavPinnedHost(state: state),
-                  );
-                },
+              child: ShellChromeBarrierGate(
+                barriers: _chromeBarriers,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    ListenableBuilder(
+                      listenable: _tick,
+                      builder: (context, _) {
+                        final state = resolveState();
+                        if (state == null) return const SizedBox.shrink();
+                        return GlassVerticalBar(
+                          data: verticalBar,
+                          child: GlassNavPinnedHost(state: state),
+                        );
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
         ],
@@ -1142,14 +1769,16 @@ class GlassNavigationShellState extends State<GlassNavigationShell>
 class _GlassNavigationShellScope extends InheritedWidget {
   const _GlassNavigationShellScope({
     required this.state,
+    required this.isActive,
     required super.child,
   });
 
   final GlassNavigationShellState state;
+  final bool isActive;
 
   @override
   bool updateShouldNotify(_GlassNavigationShellScope oldWidget) =>
-      state != oldWidget.state;
+      state != oldWidget.state || isActive != oldWidget.isActive;
 }
 
 /// A capsule kept hoisted through the sheet presented out of it.
@@ -1181,4 +1810,15 @@ class _SheetHold {
 class _TickNotifier extends ChangeNotifier {
   /// Notifies listeners that the pinned chrome may have changed.
   void notify() => notifyListeners();
+}
+
+/// One [GlassPinnedBarChrome]'s registration on a [ModalRoute].
+class _RegistrantEntry {
+  _RegistrantEntry({
+    required this.registrant,
+    required this.registration,
+  });
+
+  final BuildContext? registrant;
+  GlassNavBarRegistration registration;
 }

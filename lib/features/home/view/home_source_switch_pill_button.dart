@@ -61,9 +61,7 @@ class HomeSourceSwitchMorphButton extends StatelessWidget {
                     icon: Icons.swap_horiz_rounded,
                     borderRadius: 11,
                     iconSize: 16,
-                    borderColor: HazukiLiquidGlass.isAvailable
-                        ? Colors.transparent
-                        : _pillBorderColor(isDark),
+                    borderColor: _pillBorderColor(isDark),
                     resolveReturnRect: () {
                       // The source/profile key can replace the entire header.
                       // Use the shell-owned key to find its current button.
@@ -118,12 +116,12 @@ class HomeSourceSwitchPillButton extends StatelessWidget {
     final glass = useLiquidGlass && HazukiLiquidGlass.isAvailable;
     final content = Material(
       color: glass ? Colors.transparent : background,
-      shape: StadiumBorder(
-        side: BorderSide(color: glass ? Colors.transparent : borderColor),
-      ),
+      shape: StadiumBorder(side: BorderSide(color: borderColor)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onPressed,
+        splashFactory: glass ? NoSplash.splashFactory : null,
+        highlightColor: glass ? Colors.transparent : null,
         child: SizedBox(
           width: 32,
           height: 22,
@@ -146,7 +144,7 @@ class HomeSourceSwitchPillButton extends StatelessWidget {
               useOwnLayer: true,
               quality: HazukiLiquidGlass.navigationQuality,
               shape: const LiquidRoundedRectangle(borderRadius: 11),
-              settings: HazukiLiquidGlass.navigationSettings(context),
+              settings: HazukiLiquidGlass.sourceSwitchSettings(context),
               child: content,
             )
           : ClipRRect(

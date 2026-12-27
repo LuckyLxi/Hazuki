@@ -48,7 +48,7 @@ class HomeCoordinator extends ChangeNotifier {
     _shellController.addListener(_relayChange);
     _dailyRecommendationService.addListener(_relayChange);
     _announcementService.addListener(_relayChange);
-    favoriteActionsBinding.addListener(_relayChange);
+    favoriteActionsBinding.addListener(_syncFavoriteBackToTop);
     _sourceService.addListener(_handleSourceChanged);
   }
 
@@ -87,7 +87,20 @@ class HomeCoordinator extends ChangeNotifier {
       _shellController.discoverSearchMorphProgress;
   FavoriteAppBarActionsState get favoriteAppBarActions =>
       _shellController.favoriteAppBarActions;
-  bool get favoriteBackToTopVisible => favoriteActionsBinding.backToTopVisible;
+  final favoriteBackToTopVisible = ValueNotifier(false);
+
+  void _syncFavoriteBackToTop() {
+    // Attaching or detaching a tab can change visibility during layout.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!_disposed) _syncFavoriteBackToTop();
+      });
+      return;
+    }
+    favoriteBackToTopVisible.value = favoriteActionsBinding.backToTopVisible;
+  }
+
   DiscoverDailyRecommendationState get dailyRecommendationState =>
       _dailyRecommendationService.state;
   AnnouncementController get announcementService => _announcementService;
@@ -283,7 +296,8 @@ class HomeCoordinator extends ChangeNotifier {
     _disposed = true;
     _dailyRecommendationService.removeListener(_relayChange);
     _announcementService.removeListener(_relayChange);
-    favoriteActionsBinding.removeListener(_relayChange);
+    favoriteActionsBinding.removeListener(_syncFavoriteBackToTop);
+    favoriteBackToTopVisible.dispose();
     _sourceService.removeListener(_handleSourceChanged);
     _profileController
       ..removeListener(_relayChange)

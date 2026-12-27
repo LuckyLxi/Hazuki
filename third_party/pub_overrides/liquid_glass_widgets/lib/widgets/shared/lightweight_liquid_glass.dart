@@ -7,8 +7,14 @@ import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+import '../../constants/glass_defaults.dart';
+import '../../src/engine/glass_face_optics.dart';
 import '../../src/engine/internal/transform_tracking_repaint_boundary_mixin.dart';
+import '../../src/engine/rendering/liquid_glass_render_object.dart'
+    show BackdropPassProvider;
+import '../../src/renderer/glass_backdrop_group.dart';
 import '../../src/renderer/liquid_glass_renderer.dart';
+import '../../src/widgets/shared/oval_clip_policy.dart';
 import '../../theme/glass_theme.dart';
 
 import 'inherited_liquid_glass.dart';
@@ -121,7 +127,9 @@ class LightweightLiquidGlass extends StatefulWidget {
 
   // Cache the FragmentProgram (compiled shader code) globally
   static ui.FragmentProgram? _cachedProgram;
-  static bool _isPreparing = false;
+
+  // The load in flight, which every [preWarm] call made meanwhile returns.
+  static Future<void>? _preparing;
 
   // On native: Share one shader instance (efficient)
   // On web: Each widget needs its own instance (CanvasKit requirement)
@@ -144,21 +152,39 @@ class LightweightLiquidGlass extends StatefulWidget {
     return image;
   }
 
+  /// Whether the lightweight glass shader program is currently cached.
+  @visibleForTesting
+  static bool get isCachedForTesting => _cachedProgram != null;
+
   /// Resets static shader state for testing. Call between tests to ensure
   /// each test gets the fallback rendering (no cached shader).
   @visibleForTesting
   static void resetForTesting() {
-    _cachedProgram = null;
+    _sharedShader?.dispose();
     _sharedShader = null;
-    _isPreparing = false;
+    _cachedProgram = null;
+    _preparing = null;
     _dummyImage?.dispose();
     _dummyImage = null;
   }
 
   /// Global pre-warm method - loads and compiles the shader program.
-  static Future<void> preWarm() async {
-    if (_cachedProgram != null || _isPreparing) return;
-    _isPreparing = true;
+  ///
+  /// A call made while the program is loading returns that load, so every
+  /// caller resumes once the program is ready (or has failed to load).
+  static Future<void> preWarm() {
+    if (_cachedProgram != null) return Future<void>.value();
+    if (_preparing case final pending?) return pending;
+    final load = _load();
+    _preparing = load;
+    // _load reports its own errors, so this chain never throws.
+    load.whenComplete(() {
+      if (identical(_preparing, load)) _preparing = null;
+    });
+    return load;
+  }
+
+  static Future<void> _load() async {
     const path = 'packages/liquid_glass_widgets/shaders/lightweight_glass.frag';
     const testPath = 'shaders/lightweight_glass.frag';
 
@@ -174,12 +200,11 @@ class LightweightLiquidGlass extends StatefulWidget {
 
       // On native platforms, create the shared shader instance
       if (!kIsWeb) {
+        _sharedShader?.dispose();
         _sharedShader = program.fragmentShader();
       }
     } catch (e) {
       debugPrint('[LightweightGlass] Pre-warm failed: $e');
-    } finally {
-      _isPreparing = false;
     }
   }
 
@@ -194,45 +219,95 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass>
   bool _loggedCreation = false;
   ui.Image? _backgroundImage;
 
-  // Ticker-driven background refresh (same proven pattern as GlassEffect).
-  // Fires every frame while a backgroundKey is active; stops automatically
-  // when no key is present — zero overhead for glass widgets without a background.
-  late final Ticker _ticker;
+  // Lazily allocated only when backgroundKey is non-null so the common case
+  // (backgroundKey == null) allocates 0 Tickers and registers 0 observers.
+  Ticker? _ticker;
+  bool _observingLifecycle = false;
+  bool _appPaused = false;
+  int _lifecycleGeneration = 0;
+  int _captureGeneration = 0;
   Size? _lastCaptureSize;
   Offset? _lastCapturePosition;
+
+  bool _disposeBackgroundImage({bool rebindSampler = true}) {
+    final image = _backgroundImage;
+    if (image == null) return false;
+    // Rebind sampler slot 0 of the active shader (including static
+    // _sharedShader on native) to dummyImage BEFORE disposing so no
+    // DlRuntimeEffectColorSource retains a disposed GPU texture (Mali Crash 2).
+    if (rebindSampler) {
+      final shader = _activeShader;
+      if (shader != null) {
+        shader.setImageSampler(0, LightweightLiquidGlass.dummyImage);
+      }
+    }
+    _backgroundImage = null;
+    _lastCaptureSize = null;
+    _lastCapturePosition = null;
+    image.dispose();
+    return true;
+  }
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _initShader();
-    _ticker = createTicker(_handleTick);
-    // Defer ticker start until after first frame so the RepaintBoundary is laid out.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _updateTicker();
-    });
+    // Synchronous fast path when the program is already cached: bind web shader
+    // directly in initState without scheduling a microtask or calling setState()
+    // inside initState().
+    if (kIsWeb && LightweightLiquidGlass._cachedProgram != null) {
+      _webShader = LightweightLiquidGlass._cachedProgram!.fragmentShader();
+      if (!_loggedCreation) {
+        debugPrint(
+            '[LightweightGlass] ✓ Created web shader for ${widget.shape.runtimeType}');
+        _loggedCreation = true;
+      }
+    } else if (LightweightLiquidGlass._cachedProgram == null) {
+      _initShader();
+    }
+    if (widget.backgroundKey != null) {
+      _ensureCaptureLifecycle();
+      // Defer ticker start until after first frame so the RepaintBoundary is laid out.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _updateTicker();
+      });
+    }
+  }
+
+  void _ensureCaptureLifecycle() {
+    if (!_observingLifecycle) {
+      WidgetsBinding.instance.addObserver(this);
+      _observingLifecycle = true;
+    }
+    _ticker ??= createTicker(_handleTick);
   }
 
   /// Start the ticker if a live RepaintBoundary is available for sampling.
   ///
   /// Checks the key's context directly so that a non-null key with no
   /// attached [RepaintBoundary] does NOT start the ticker.
-  void _updateTicker() {
+  void _updateTicker({bool notify = true}) {
     // A key that exists but has no attached RepaintBoundary (enabled:false)
     // must not start the ticker — treat it the same as a null key.
     final bool hasBoundary = _safeGetBoundary(widget.backgroundKey) != null;
 
-    if (hasBoundary && !_ticker.isActive) {
-      _stableFrameCount = 0; // Reset so auto-suspend counts from scratch.
-      _ticker.start();
-    } else if (!hasBoundary && _ticker.isActive) {
-      _ticker.stop();
+    if (hasBoundary) {
+      _ensureCaptureLifecycle();
+      if (!_appPaused && !_ticker!.isActive) {
+        _stableFrameCount = 0; // Reset so auto-suspend counts from scratch.
+        _ticker!.start();
+      }
+    } else {
+      _captureGeneration++;
+      if (_ticker?.isActive ?? false) {
+        _ticker!.stop();
+      }
       _stableFrameCount = 0;
-      _backgroundImage?.dispose();
-      _backgroundImage = null;
-      // Propagate null to the render object immediately so it doesn't paint
-      // with a disposed image if a repaint is triggered before the next tick.
-      if (mounted) setState(() {});
+      final hadImage = _disposeBackgroundImage();
+      // Propagate null to the render object immediately when called outside
+      // build/didUpdateWidget so it doesn't paint a disposed image.
+      if (hadImage && notify && mounted) {
+        setState(() {});
+      }
     }
   }
 
@@ -262,16 +337,16 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass>
     if (renderObject == null) {
       // The boundary was removed (e.g. background sampling was disabled at
       // runtime). Stop the ticker immediately — zero cost from this point on.
-      if (_ticker.isActive) {
-        _ticker.stop();
-        _backgroundImage?.dispose();
-        _backgroundImage = null;
-        _stableFrameCount = 0;
-        // Propagate null to the render object immediately — prevents the
-        // "Image has been disposed" crash if a repaint fires before the next
-        // frame (e.g. button press animation triggering a paint pass).
-        if (mounted) setState(() {});
+      _captureGeneration++;
+      if (_ticker?.isActive ?? false) {
+        _ticker!.stop();
       }
+      _stableFrameCount = 0;
+      final hadImage = _disposeBackgroundImage();
+      // Propagate null to the render object immediately — prevents the
+      // "Image has been disposed" crash if a repaint fires before the next
+      // frame (e.g. button press animation triggering a paint pass).
+      if (hadImage && mounted) setState(() {});
       return;
     }
     final boundary = renderObject;
@@ -303,8 +378,9 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass>
       // ticker. This saves battery on static surfaces (bottom bars, app bars)
       // where the background never changes after initial capture.
       _stableFrameCount++;
-      if (_stableFrameCount >= _kStableFrameThreshold && _ticker.isActive) {
-        _ticker.stop();
+      if (_stableFrameCount >= _kStableFrameThreshold &&
+          (_ticker?.isActive ?? false)) {
+        _ticker!.stop();
       }
     }
   }
@@ -326,39 +402,52 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass>
       RenderRepaintBoundary boundary, Size size, Offset pos) {
     if (_capturePending) return; // Already capturing — wait for it to finish.
     _capturePending = true;
-    boundary.toImage(pixelRatio: 1.0).then((image) {
-      if (!mounted || _isDisposed) {
-        image.dispose();
+    final gen = _captureGeneration;
+    try {
+      boundary.toImage(pixelRatio: 1.0).then((image) {
         _capturePending = false;
-        return;
-      }
-      _backgroundImage?.dispose();
-      _backgroundImage = image;
-      _lastCaptureSize = size;
-      _lastCapturePosition = pos;
+        if (!mounted || _isDisposed || gen != _captureGeneration) {
+          image.dispose();
+          return;
+        }
+        _disposeBackgroundImage();
+        _backgroundImage = image;
+        _lastCaptureSize = size;
+        _lastCapturePosition = pos;
+        setState(() {});
+      }).catchError((_) {
+        // toImage can fail transiently (e.g. widget detached mid-capture).
+        // Clear the flag so the ticker will retry on the next frame.
+        _capturePending = false;
+      });
+    } on Object {
+      // Synchronous failure (e.g. detached boundary): clear so future ticks
+      // are never wedged.
       _capturePending = false;
-      setState(() {});
-    }).catchError((_) {
-      // toImage can fail transiently (e.g. widget detached mid-capture).
-      // Clear the flag so the ticker will retry on the next frame.
-      _capturePending = false;
-    });
+    }
   }
 
   @override
   void didUpdateWidget(LightweightLiquidGlass oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.backgroundKey != oldWidget.backgroundKey) {
-      // Key object changed — update immediately.
-      _updateTicker();
-    } else if (widget.backgroundKey != null && !_ticker.isActive) {
+      // Key object changed — immediately release the previous boundary's
+      // texture, invalidate in-flight captures, and reconcile ticker without
+      // sync setState during update.
+      _captureGeneration++;
+      _disposeBackgroundImage();
+      _stableFrameCount = 0;
+      _updateTicker(notify: false);
+    } else if (widget.backgroundKey != null &&
+        !_appPaused &&
+        !(_ticker?.isActive ?? false)) {
       // Same key object but ticker is stopped. The RepaintBoundary may have
       // been re-added to the tree (e.g. GlassBackgroundSource re-enabled via
       // the BG Sample toggle). Schedule a post-frame check so the boundary
       // is guaranteed to be mounted and the GlobalKey registered before we
       // attempt to restart the Ticker.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _updateTicker();
+        if (mounted && !_isDisposed) _updateTicker();
       });
     }
   }
@@ -376,13 +465,19 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass>
       case AppLifecycleState.inactive:
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
-        if (_ticker.isActive) _ticker.stop();
+        _lifecycleGeneration++;
+        _appPaused = true;
+        if (_ticker?.isActive ?? false) _ticker!.stop();
         break;
       case AppLifecycleState.resumed:
         // Restart one frame after resume so surfaceChanged has completed
         // and the raster thread is not holding any surface locks.
+        final gen = ++_lifecycleGeneration;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && !_isDisposed) _updateTicker();
+          if (mounted && !_isDisposed && gen == _lifecycleGeneration) {
+            _appPaused = false;
+            _updateTicker();
+          }
         });
         break;
       case AppLifecycleState.detached:
@@ -394,38 +489,57 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass>
     // Ensure program is loaded
     if (LightweightLiquidGlass._cachedProgram == null) {
       await LightweightLiquidGlass.preWarm();
+      if (!mounted || _isDisposed) return;
+      // A surface built before the program loaded paints the calibrated
+      // shader-free fallback. Nothing else rebuilds a resting surface, so
+      // rebuild it now to hand it the shared shader.
+      if (!kIsWeb && LightweightLiquidGlass._sharedShader != null) {
+        setState(() {});
+        return;
+      }
     }
 
-    // On web, create a per-widget shader instance
-    if (kIsWeb && LightweightLiquidGlass._cachedProgram != null) {
-      if (mounted) {
-        setState(() {
-          _webShader = LightweightLiquidGlass._cachedProgram!.fragmentShader();
-          if (!_loggedCreation) {
-            debugPrint(
-                '[LightweightGlass] ✓ Created web shader for ${widget.shape.runtimeType}');
-            _loggedCreation = true;
-          }
-        });
-      }
+    // On web, create a per-widget shader instance once loaded.
+    if (kIsWeb &&
+        LightweightLiquidGlass._cachedProgram != null &&
+        _webShader == null &&
+        mounted &&
+        !_isDisposed) {
+      setState(() {
+        _webShader = LightweightLiquidGlass._cachedProgram!.fragmentShader();
+        if (!_loggedCreation) {
+          debugPrint(
+              '[LightweightGlass] ✓ Created web shader for ${widget.shape.runtimeType}');
+          _loggedCreation = true;
+        }
+      });
     }
   }
 
   @override
   void dispose() {
     _isDisposed = true;
-    WidgetsBinding.instance.removeObserver(this);
-    _ticker.dispose();
-    // Null backgroundImage BEFORE disposing the shader to break the GPU
-    // texture retention chain during isolate shutdown on Mali GPUs.
-    _backgroundImage?.dispose();
-    _backgroundImage = null;
-    // On web, dispose this widget's shader instance
-    if (kIsWeb && _webShader != null) {
-      _webShader!.dispose();
-      _webShader = null;
+    _captureGeneration++;
+    if (_observingLifecycle) {
+      WidgetsBinding.instance.removeObserver(this);
+      _observingLifecycle = false;
     }
-    // Never dispose the shared shader on native
+    _ticker?.dispose();
+    _ticker = null;
+    if (!kIsWeb) {
+      // Native shares static _sharedShader across widgets: rebind slot 0 to
+      // dummyImage BEFORE disposing _backgroundImage so _sharedShader never
+      // retains a disposed GPU texture (Mali Crash 2).
+      _disposeBackgroundImage();
+    } else if (LightweightLiquidGlass._dummyImage != null) {
+      _disposeBackgroundImage();
+      _webShader?.dispose();
+      _webShader = null;
+    } else {
+      _webShader?.dispose();
+      _webShader = null;
+      _disposeBackgroundImage(rebindSampler: false);
+    }
     super.dispose();
   }
 
@@ -481,20 +595,32 @@ class _LightweightLiquidGlassState extends State<LightweightLiquidGlass>
       backdropLuma: backdropLuma,
       backgroundImage: _backgroundImage,
       backgroundKey: widget.backgroundKey,
-      backdrop: settings.lensModel == GlassLensModel.spherical
+      backdrop: settings.lensModel.index < GlassLensModel.circularArc.index
           ? null
           : GlassBackdropScope.maybeOf(context),
-      child: widget.child,
+      backdropKey: GlassBackdropGroup.keyOf(context),
+      // Always keep GlassControlledOpacity mounted so element identity stays
+      // stable across visibility transitions (1.0 ↔ <1.0) with zero compositing
+      // flag overhead at 1.0 or 0.0, and inside BackdropFilterLayer when
+      // 0.0 < alpha < 1.0.
+      child: GlassControlledOpacity(
+        opacity: settings.visibility,
+        child: widget.child,
+      ),
     );
 
-    // ClipRRect/ClipRSuperellipse are preferred over ClipPath because Flutter
-    // PR #177551 (3.41+) forwards these clip types to the iOS PlatformView
-    // mutator stack, letting BackdropFilter clip correctly over PlatformViews.
+    // On Web (CanvasKit), clip LiquidOval with native ClipOval instead of
+    // ClipPath(OvalBorder()). Off-web, ClipRRect matches lightweight_glass.frag's
+    // circular-arc RRect SDF boundary identically (eliminating the corner-shoulder
+    // clip/shader mismatch that occurs when a superellipse clip slices into a
+    // circular-arc SDF rim), and Flutter PR #177551 (3.41+) forwards ClipRRect
+    // to the iOS PlatformView mutator stack so BackdropFilter clips over
+    // PlatformViews.
+    if (useWebOvalClip && widget.shape is LiquidOval) {
+      return ClipOval(child: effect);
+    }
     final shapeRadius = widget.shape.toBorderRadius();
     if (shapeRadius != null) {
-      if (widget.shape.isSuperellipse) {
-        return ClipRSuperellipse(borderRadius: shapeRadius, child: effect);
-      }
       return ClipRRect(borderRadius: shapeRadius, child: effect);
     }
     return ClipPath(
@@ -517,6 +643,7 @@ class _LightweightGlassEffect extends SingleChildRenderObjectWidget {
     this.backgroundImage,
     this.backgroundKey,
     this.backdrop,
+    this.backdropKey,
     required super.child,
   });
 
@@ -531,6 +658,7 @@ class _LightweightGlassEffect extends SingleChildRenderObjectWidget {
   final ui.Image? backgroundImage;
   final GlobalKey? backgroundKey;
   final GlassBackdropData? backdrop;
+  final BackdropKey? backdropKey;
 
   @override
   RenderObject createRenderObject(BuildContext context) {
@@ -546,6 +674,7 @@ class _LightweightGlassEffect extends SingleChildRenderObjectWidget {
       backgroundImage: backgroundImage,
       backgroundKey: backgroundKey,
       backdrop: backdrop,
+      backdropKey: backdropKey,
     );
   }
 
@@ -565,12 +694,14 @@ class _LightweightGlassEffect extends SingleChildRenderObjectWidget {
       ..backdropLuma = backdropLuma
       ..backgroundImage = backgroundImage
       ..backgroundKey = backgroundKey
-      ..backdrop = backdrop;
+      ..backdrop = backdrop
+      ..backdropKey = backdropKey;
   }
 }
 
 class _RenderLightweightGlass extends RenderProxyBox
-    with TransformTrackingRenderObjectMixin {
+    with TransformTrackingRenderObjectMixin
+    implements BackdropPassProvider {
   _RenderLightweightGlass({
     required ui.FragmentShader? shader,
     required LiquidGlassSettings settings,
@@ -583,6 +714,7 @@ class _RenderLightweightGlass extends RenderProxyBox
     ui.Image? backgroundImage,
     GlobalKey? backgroundKey,
     GlassBackdropData? backdrop,
+    BackdropKey? backdropKey,
   })  : _shader = shader,
         _settings = settings,
         _shape = shape,
@@ -593,6 +725,7 @@ class _RenderLightweightGlass extends RenderProxyBox
         _backdropLuma = backdropLuma,
         _backgroundImage = backgroundImage,
         _backgroundKey = backgroundKey,
+        _backdropKey = backdropKey,
         _cachedLightCos = math.cos(settings.lightAngle),
         _cachedLightSin = -math.sin(settings.lightAngle) {
     this.backdrop = backdrop;
@@ -634,8 +767,9 @@ class _RenderLightweightGlass extends RenderProxyBox
     }
     final wasCompositing = alwaysNeedsCompositing;
     _settings = value;
-    // alwaysNeedsCompositing depends on effectiveBlur. If blur crosses zero
-    // the compositing bit must be re-evaluated by the framework.
+    // alwaysNeedsCompositing depends on effectiveBlur. Re-evaluate the
+    // compositing bit when blur crosses zero so ancestor clips match whether
+    // paint() pushes a BackdropFilterLayer.
     if (wasCompositing != alwaysNeedsCompositing) {
       markNeedsCompositingBitsUpdate();
     }
@@ -656,8 +790,8 @@ class _RenderLightweightGlass extends RenderProxyBox
     if (_skipBlur == value) return;
     final wasCompositing = alwaysNeedsCompositing;
     _skipBlur = value;
-    // alwaysNeedsCompositing depends on _skipBlur. Dirty the compositing bit
-    // so the framework re-evaluates when blur-skipping toggles.
+    // alwaysNeedsCompositing depends on _skipBlur. Re-evaluate the compositing
+    // bit when ancestor-blur skipping toggles.
     if (wasCompositing != alwaysNeedsCompositing) {
       markNeedsCompositingBitsUpdate();
     }
@@ -706,7 +840,21 @@ class _RenderLightweightGlass extends RenderProxyBox
   GlobalKey? _backgroundKey;
   set backgroundKey(GlobalKey? value) {
     if (_backgroundKey == value) return;
+    final wasCompositing = alwaysNeedsCompositing;
     _backgroundKey = value;
+    // alwaysNeedsCompositing (and needsTransformTracking) depends on
+    // _backgroundKey because only the background-capture path reads
+    // localToGlobal() and pushes GeometryTransformTrackingLayer.
+    if (wasCompositing != alwaysNeedsCompositing) {
+      markNeedsCompositingBitsUpdate();
+    }
+    markNeedsPaint();
+  }
+
+  BackdropKey? _backdropKey;
+  set backdropKey(BackdropKey? value) {
+    if (identical(_backdropKey, value)) return;
+    _backdropKey = value;
     markNeedsPaint();
   }
 
@@ -736,8 +884,20 @@ class _RenderLightweightGlass extends RenderProxyBox
     if (!_isInsideBackdrop) markNeedsPaint();
   }
 
+  final LayerHandle<BackdropFilterLayer> _backdropLayerHandle =
+      LayerHandle<BackdropFilterLayer>();
+
+  @override
+  Rect? get activeBackdropPassRectLocal =>
+      hasSize && _backdropLayerHandle.layer != null
+          ? (Offset.zero & size)
+          : null;
+
   @override
   void dispose() {
+    _backdropLayerHandle.layer = null;
+    _cachedBlurFilter = null;
+    _cachedFaceOpticsSettings = null;
     _backdrop?.removeListener(_onBackdropChanged);
     super.dispose();
   }
@@ -747,6 +907,12 @@ class _RenderLightweightGlass extends RenderProxyBox
   // Avoids recomputing cos/sin on every _updateShaderUniforms call.
   double _cachedLightCos;
   double _cachedLightSin;
+
+  // Cached CoreAnimation face optics — recomputed only when settings or
+  // shortest side changes, avoiding per-paint allocations at 120 Hz.
+  ResolvedGlassFaceOptics _cachedFaceOptics = ResolvedGlassFaceOptics.disabled;
+  LiquidGlassSettings? _cachedFaceOpticsSettings;
+  double _cachedFaceOpticsShortestSide = -1.0;
 
   // ── Cached backdrop filter (Task 1.2) ─────────────────────────────────────
   // The composed blur+saturation ImageFilter is rebuilt only when blur sigma
@@ -762,6 +928,16 @@ class _RenderLightweightGlass extends RenderProxyBox
     if (_cachedBlurFilter != null &&
         _cachedFilterBlur == blurSigma &&
         _cachedFilterSat == sat) {
+      return _cachedBlurFilter!;
+    }
+
+    if ((sat - 1.0).abs() <= 0.01) {
+      _cachedBlurFilter = ui.ImageFilter.blur(
+        sigmaX: blurSigma,
+        sigmaY: blurSigma,
+      );
+      _cachedFilterBlur = blurSigma;
+      _cachedFilterSat = sat;
       return _cachedBlurFilter!;
     }
 
@@ -799,23 +975,91 @@ class _RenderLightweightGlass extends RenderProxyBox
     return _cachedBlurFilter!;
   }
 
-  // Only force compositing when we actually push a BackdropFilterLayer
-  // (shader available AND blur > 0 AND not skipped by ancestor blur).
-  // In the fallback path (null shader or zero blur), we just draw a tinted
-  // rect — no compositing layer needed. Reduces layer tree depth on
-  // low-end devices where the framework overhead is the bottleneck.
+  // Only push GeometryTransformTrackingLayer when sampling an external
+  // background RepaintBoundary (`_backgroundKey != null`), which computes
+  // `localToGlobal()` offsets relative to that boundary. The common Standard
+  // path (`_backgroundKey == null`) evaluates `lightweight_glass.frag` purely
+  // from `canvas.getTransform()` + `FlutterFragCoord()` (Picture-local), so
+  // skipping transform tracking avoids an extra composited layer, a picture
+  // split, per-frame `getTransformTo(null)` walks, and spurious scroll/sheet
+  // repaints.
+  @override
+  bool get needsTransformTracking => _shader != null && _backgroundKey != null;
+
+  // Composite on demand: only when `paint()` actually pushes a composited
+  // layer (`BackdropFilterLayer` for live blur or `GeometryTransformTrackingLayer`
+  // for `_backgroundKey`). On zero-blur / ancestor-blurred surfaces without a
+  // `backgroundKey`, no layer is pushed so ancestor `ClipOval` / `ClipRRect` /
+  // `ClipPath` stay on their fast non-composited canvas clip path without
+  // leaking child corners (preserving #644 while fixing #650).
   @override
   bool get alwaysNeedsCompositing =>
-      _shader != null && !_skipBlur && _settings.effectiveBlur > 0;
+      _shader != null &&
+      ((!_skipBlur && _settings.effectiveBlur > 0) || _backgroundKey != null);
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    if (child == null) return;
+    if (child == null || _settings.visibility <= 0.0) {
+      _backdropLayerHandle.layer = null;
+      layer = null;
+      return;
+    }
 
     if (_shader == null) {
-      final paint = Paint()
-        ..color = _settings.effectiveGlassColor.withValues(alpha: 0.15);
-      context.canvas.drawRect(offset & size, paint);
+      _backdropLayerHandle.layer = null;
+      // Calibrated Canvas-only glass fallback while the shader compiles on
+      // first mount: zero pushLayer calls so alwaysNeedsCompositing remains
+      // false and non-composited ancestor clips stay intact for the child.
+      final canvas = context.canvas;
+      final rect = offset & size;
+      final double vis = _settings.visibility.clamp(0.0, 1.0);
+      final baseColor = _settings.effectiveGlassColor;
+      if (_settings.bodyMode == GlassBodyMode.clear) {
+        if (baseColor.a > 0) {
+          canvas.drawRect(rect, Paint()..color = baseColor);
+        }
+      } else {
+        final double frostFloor = _settings.effectiveFrost > 0
+            ? (0.16 * _settings.frostOpacity * vis)
+            : 0.0;
+        final double fillAlpha = math
+            .max(baseColor.a, math.max(0.15 * vis, frostFloor))
+            .clamp(0.0, 0.85);
+        if (fillAlpha > 0) {
+          canvas.drawRect(
+            rect,
+            Paint()..color = baseColor.withValues(alpha: fillAlpha),
+          );
+        }
+      }
+      final double whiten = (_settings.whitenStrength * vis).clamp(0.0, 1.0);
+      if (whiten > 0.005) {
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = Color.fromRGBO(
+              255,
+              255,
+              255,
+              (whiten * 0.45).clamp(0.0, 0.65),
+            ),
+        );
+      }
+      if (_shape.effectiveRadius > 0.0 && vis > 0.01) {
+        final double rimAlpha =
+            ((_backdropLuma >= 0.5 ? 0.30 : 0.18) * vis).clamp(0.0, 0.45);
+        canvas.drawPath(
+          _shape.getOuterPath(rect),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.0
+            ..color = Color.fromRGBO(255, 255, 255, rimAlpha),
+        );
+      }
+      // TransformTrackingRenderObjectMixin.paint skips pushing its composited
+      // tracking layer while `needsTransformTracking` is false (_shader == null)
+      // so non-composited ancestor ClipOval / ClipRRect / ClipPath clips remain
+      // intact for the child.
       super.paint(context, offset);
       return;
     }
@@ -838,14 +1082,19 @@ class _RenderLightweightGlass extends RenderProxyBox
         _settings.effectiveSaturation,
       );
 
+      final backdropLayer = (_backdropLayerHandle.layer ??=
+          BackdropFilterLayer())
+        ..filter = filter
+        ..backdropKey = _backdropKey;
       context.pushLayer(
-        BackdropFilterLayer(filter: filter),
+        backdropLayer,
         (context, offset) {
           _paintGlassContent(context, offset);
         },
         offset,
       );
     } else {
+      _backdropLayerHandle.layer = null;
       _paintGlassContent(context, offset);
     }
   }
@@ -943,23 +1192,28 @@ class _RenderLightweightGlass extends RenderProxyBox
     // also works over platform views, where BackdropFilter color ops don't
     // apply. The gain calibrates the veil so a single whitenStrength value
     // reads close to the Premium path's gated whiten at the same value.
+    // Material uniforms are uploaded at their resting strength and scaled once
+    // as a premultiplied output in lightweight_glass.frag via uRimConfig.w
+    // (uVisibility). Passing effective* values here as well would fade body
+    // alpha, rim, and specular quadratically (t²), while constant frost/darken
+    // floors in the shader would never reach zero without uVisibility.
     final double whitenStrength =
-        _settings.effectiveWhitenStrength.clamp(0.0, 1.0).toDouble();
+        _settings.whitenStrength.clamp(0.0, 1.0).toDouble();
     const double kWhitenVeilGain = 1.5;
     final double whitenVeil =
         (whitenStrength * kWhitenVeilGain).clamp(0.0, 1.0).toDouble();
     final color = whitenVeil <= 0.0
-        ? _settings.effectiveGlassColor
+        ? _settings.glassColor
         // Whitelisted: Used in Color.lerp for glass veil tint math anchor, not a theme color.
-        : Color.lerp(_settings.effectiveGlassColor, const Color(0xFFFFFFFF),
-            whitenVeil)!;
+        : Color.lerp(
+            _settings.glassColor, const Color(0xFFFFFFFF), whitenVeil)!;
     shader.setFloat(index++, (color.r * 255.0).round().clamp(0, 255) / 255.0);
     shader.setFloat(index++, (color.g * 255.0).round().clamp(0, 255) / 255.0);
     shader.setFloat(index++, (color.b * 255.0).round().clamp(0, 255) / 255.0);
     shader.setFloat(index++, color.a.clamp(0.0, 1.0));
 
     // 8: uThickness (float)
-    shader.setFloat(index++, _settings.effectiveThickness);
+    shader.setFloat(index++, _settings.thickness);
 
     // 9, 10: uLightDirection (vec2) - [cos(angle), -sin(angle)]
     // lightAngle is in radians (per LiquidGlassSettings API).
@@ -968,7 +1222,7 @@ class _RenderLightweightGlass extends RenderProxyBox
     shader.setFloat(index++, _cachedLightSin);
 
     // 11: uLightIntensity (float)
-    shader.setFloat(index++, _settings.effectiveLightIntensity);
+    shader.setFloat(index++, _settings.lightIntensity);
 
     // 12: uAmbientStrength (float)
     //
@@ -992,55 +1246,65 @@ class _RenderLightweightGlass extends RenderProxyBox
     //
     // This only affects the Skia/Web lightweight shader path.
     // Impeller uses a different physical model and is completely unaffected.
-    final gc = _settings.effectiveGlassColor;
+    final gc = _settings.glassColor;
     final glassLuminance =
         0.2126 * gc.r + 0.7152 * gc.g + 0.0722 * gc.b; // ITU-R Rec.709
     final brightnessIntent = gc.a * glassLuminance * 0.6;
     final effectiveAmbient = math.max(
-      _settings.effectiveAmbientStrength,
+      _settings.ambientStrength,
       brightnessIntent,
     );
     shader.setFloat(index++, effectiveAmbient);
 
     // 13: uSaturation (float)
-    shader.setFloat(index++, _settings.effectiveSaturation);
+    shader.setFloat(index++, _settings.saturation);
 
     // 14: uRefractiveIndex (float)
-    shader.setFloat(index++, _settings.effectiveRefractiveIndex);
+    shader.setFloat(index++, _settings.refractiveIndex);
 
     // 15: uChromaticAberration (float)
     shader.setFloat(index++, (_settings.chromaticAberration).clamp(0.0, 1.0));
 
     // 16: uCornerRadius (float) - Logical
-    // For LiquidVerticalRoundedSuperellipse: write -1.0 to signal asymmetric mode.
+    // For vertically asymmetric shapes, -1.0 selects per-corner radii.
     // Slots 24-27 (uData6) will carry the four per-corner radii in that case.
-    double? cornerRadius;
+    final maxRadius = math.min(size.width, size.height) / 2.0;
+    double cornerRadius = 0.0;
     double topLeftR = 0.0;
     double topRightR = 0.0;
     double bottomRightR = 0.0;
     double bottomLeftR = 0.0;
     bool isAsymmetric = false;
 
-    if (_shape is LiquidVerticalRoundedSuperellipse) {
-      // Asymmetric mode: each pair of corners has a different radius.
-      // topLeft == topRight == topRadius; bottomLeft == bottomRight == bottomRadius.
-      final s = _shape as LiquidVerticalRoundedSuperellipse;
-      final maxTop = math.min(size.width, size.height) / 2.0;
-      final maxBot = math.min(size.width, size.height) / 2.0;
-      topLeftR = s.topRadius.clamp(0.0, maxTop);
-      topRightR = s.topRadius.clamp(0.0, maxTop);
-      bottomRightR = s.bottomRadius.clamp(0.0, maxBot);
-      bottomLeftR = s.bottomRadius.clamp(0.0, maxBot);
-      isAsymmetric = true;
-    } else {
-      // effectiveRadius is obfuscation-safe: typed virtual dispatch on the
-      // sealed LiquidShape hierarchy — not a dynamic property lookup or a
-      // runtimeType.toString() heuristic (both break under --obfuscate).
-      final maxRadius = math.min(size.width, size.height) / 2.0;
-      cornerRadius = _shape.effectiveRadius.clamp(0.0, maxRadius);
+    switch (_shape) {
+      case LiquidVerticalRoundedRectangle(
+          :final topRadius,
+          :final bottomRadius
+        ):
+      case LiquidVerticalRoundedSuperellipse(
+          :final topRadius,
+          :final bottomRadius
+        ):
+        // Match the clip for both circular and superellipse vertical shapes.
+        // Using effectiveRadius here would apply the larger radius to all corners.
+        final topR = GlassDefaults.safeRadius(topRadius).clamp(0.0, maxRadius);
+        final botR =
+            GlassDefaults.safeRadius(bottomRadius).clamp(0.0, maxRadius);
+        topLeftR = topR;
+        topRightR = topR;
+        bottomRightR = botR;
+        bottomLeftR = botR;
+        isAsymmetric = true;
+      case LiquidRoundedRectangle(:final borderRadius):
+      case LiquidRoundedSuperellipse(:final borderRadius):
+      case LiquidArrowedRoundedSuperellipse(:final borderRadius):
+        cornerRadius =
+            GlassDefaults.safeRadius(borderRadius).clamp(0.0, maxRadius);
+      case LiquidOval():
+        cornerRadius = maxRadius;
     }
 
-    shader.setFloat(index++, isAsymmetric ? -1.0 : cornerRadius!);
+    shader.setFloat(index++, isAsymmetric ? -1.0 : cornerRadius);
 
     // 17, 18: uScale (vec2) - Physical Scale (Includes DPR + Transforms)
     shader.setFloat(index++, physicalScale.dx);
@@ -1094,12 +1358,27 @@ class _RenderLightweightGlass extends RenderProxyBox
     shader.setFloat(
         index++, _settings.bodyMode == GlassBodyMode.clear ? 1.0 : 0.0);
 
+    // 35..38 (uRimConfig): (rimShade, rimLight, rimShadeEnds, visibility)
+    shader.setFloat(index++, _settings.rimShade.clamp(0.0, 4.0));
+    shader.setFloat(index++, _settings.rimLight.clamp(0.0, 4.0));
+    shader.setFloat(index++, _settings.rimShadeEnds.clamp(0.0, 1.0));
+    shader.setFloat(index++, _settings.visibility.clamp(0.0, 1.0));
+
+    // 39..42 (uFace): CoreAnimation glassFace tone transform
+    final shortestSide = math.min(size.width, size.height);
+    if (!identical(_cachedFaceOpticsSettings, _settings) ||
+        _cachedFaceOpticsShortestSide != shortestSide) {
+      _cachedFaceOptics = resolveGlassFaceOptics(_settings, shortestSide);
+      _cachedFaceOpticsSettings = _settings;
+      _cachedFaceOpticsShortestSide = shortestSide;
+    }
+    shader.setFloat(index++, _cachedFaceOptics.faceBlack);
+    shader.setFloat(index++, _cachedFaceOptics.faceWhite);
+    shader.setFloat(index++, _cachedFaceOptics.faceMaxLuma);
+    shader.setFloat(index++, _cachedFaceOptics.faceFillAlpha);
     // Circular lenses share the premium renderer's logical-pixel profile.
     shader.setFloat(index++, _settings.lensModel.index.toDouble());
     shader.setFloat(index++, _settings.effectiveRefractionAmount);
-    shader.setFloat(index++, _settings.rimShade);
-    shader.setFloat(index++, _settings.rimShadeEnds);
-    shader.setFloat(index++, _settings.rimLight);
     shader.setFloat(index++, _settings.effectiveBlur);
   }
 }

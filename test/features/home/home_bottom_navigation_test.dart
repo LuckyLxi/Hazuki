@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -236,14 +234,10 @@ void main() {
     expect(tabBar.interactionBehavior, GlassInteractionBehavior.full);
     expect(tabBar.indicatorBorderRadius, GlassDefaults.capsuleRadius);
     expect(tabBar.barBorderRadius, GlassDefaults.capsuleRadius);
-    // Windows 宿主同样走圆弧透镜，厚度与 premium 渲染一致
-    expect(tabBar.settings?.thickness, Platform.isWindows ? 72 : 10);
-    expect(tabBar.settings?.blur, 2);
-    expect(
-      tabBar.settings?.glassColor,
-      ThemeData.dark().colorScheme.surfaceContainer.withValues(alpha: 0.16),
-    );
-    expect(tabBar.indicatorSettings?.refractiveIndex, 1.15);
+    expect(tabBar.settings, LiquidGlassSettings.ios27Dark);
+    expect(tabBar.indicatorSettings, isNull);
+    expect(tabBar.indicatorColor, isNull);
+    expect(tabBar.magnification, 1.2);
 
     final scaffoldRect = tester.getRect(find.byType(Scaffold));
     final anchorRect = tester.getRect(
@@ -268,11 +262,20 @@ void main() {
     var backToTopPressed = false;
     var showBackToTop = true;
     late StateSetter setNavigationState;
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
 
     await tester.pumpWidget(
       HazukiLiquidGlass.wrap(
         child: MaterialApp(
           home: Scaffold(
+            extendBody: true,
+            body: ListView.builder(
+              controller: scroll,
+              itemCount: 100,
+              itemExtent: 80,
+              itemBuilder: (_, i) => Text('Row $i'),
+            ),
             bottomNavigationBar: StatefulBuilder(
               builder: (context, setState) {
                 setNavigationState = setState;
@@ -311,7 +314,31 @@ void main() {
     expect(focusGuard().excluding, isTrue);
     expect(semanticsGuard().excluding, isTrue);
 
+    final tab = find
+        .ancestor(
+          of: find.byIcon(Icons.explore_outlined),
+          matching: find.byType(Expanded),
+        )
+        .first;
+    final openingTab = tester.widget(tab);
+    final down = scroll.animateTo(
+      900,
+      duration: const Duration(milliseconds: 600),
+      curve: Curves.linear,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(scroll.offset, inExclusiveRange(0, 900));
+    expect(tester.widget(tab), same(openingTab));
+    expect(
+      tester
+          .widget<GlassTabBar>(find.byType(GlassTabBar))
+          .extraButton!
+          .transformScale,
+      greaterThan(button.transformScale),
+    );
     await tester.pumpAndSettle();
+    await down;
 
     tabBar = tester.widget<GlassTabBar>(find.byType(GlassTabBar));
     button = tabBar.extraButton!;
@@ -349,11 +376,25 @@ void main() {
       0,
       -2.5,
     );
+    final up = scroll.animateTo(
+      0,
+      duration: const Duration(milliseconds: 600),
+      curve: Curves.linear,
+    );
     setNavigationState(() => showBackToTop = false);
     await tester.pump();
     await tester.pump();
+    final anchor = find.byKey(
+      const ValueKey('home-bottom-navigation-glass-anchor'),
+    );
+    final fixedLayout = tester.widget(anchor);
+    final fixedTab = tester.widget(tab);
+    expect(fixedTab, same(openingTab));
     for (var frame = 1; frame <= 4; frame++) {
       await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.widget(anchor), same(fixedLayout));
+      expect(tester.widget(tab), same(fixedTab));
+      expect(scroll.offset, inExclusiveRange(0, 900));
       final raw = closing.x(frame / 10);
       final clamped = raw.clamp(0.0, 1.0);
       final undershoot = raw < 0 ? raw : 0.0;
@@ -372,6 +413,7 @@ void main() {
       );
     }
     await tester.pumpAndSettle();
+    await up;
 
     tabBar = tester.widget<GlassTabBar>(find.byType(GlassTabBar));
     button = tabBar.extraButton!;

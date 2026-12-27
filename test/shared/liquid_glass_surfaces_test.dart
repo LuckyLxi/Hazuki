@@ -255,7 +255,7 @@ void main() {
   }
 
   for (final brightness in Brightness.values) {
-    testWidgets('navigation glass has a clear ${brightness.name} bevel', (
+    testWidgets('navigation glass uses the default ${brightness.name} bevel', (
       tester,
     ) async {
       await tester.runAsync(HazukiLiquidGlass.initialize);
@@ -321,18 +321,14 @@ void main() {
           } else {
             expect(body, lessThan(backdrop - 0.025));
           }
-          // Tint should identify the theme without masking the backdrop.
-          expect((body - backdrop).abs(), lessThan(0.09));
-          // The circular material has a fine lip and an inner light bloom;
-          // the old standard material uses a wider dark inset bevel.
-          final lip = luminanceAt(180, 58);
-          final bevel = luminanceAt(180, 60);
-          expect(lip, greaterThan(bevel + 0.02));
-          if (Platform.isWindows) {
-            expect(bevel, greaterThan(body + 0.005));
-          } else {
-            expect(bevel, lessThan(body - 0.01));
-          }
+          // Reference luminance from an unconfigured 1.33 GlassContainer
+          // over the same grey background, including the inner rim.
+          final (bodyLuma, lipLuma, bevelLuma) = brightness == Brightness.light
+              ? (0.515, 0.503, 0.584)
+              : (0.138, 0.178, 0.168);
+          expect(body, closeTo(bodyLuma, 0.01));
+          expect(luminanceAt(180, 58), closeTo(lipLuma, 0.01));
+          expect(luminanceAt(180, 60), closeTo(bevelLuma, 0.01));
         } finally {
           snapshot.dispose();
         }
@@ -346,7 +342,7 @@ void main() {
       for (final reader in [false, true]) (brightness, reader),
   ]) {
     testWidgets(
-      '${brightness.name} ${reader ? 'reader' : 'clear'} glass preserves '
+      '${brightness.name} ${reader ? 'reader' : 'navigation'} glass preserves '
       'backdrop structure',
       (tester) async {
         await tester.runAsync(HazukiLiquidGlass.initialize);
@@ -388,10 +384,10 @@ void main() {
                                     height: 64,
                                     useOwnLayer: true,
                                     quality: GlassQuality.standard,
-                                    settings: HazukiLiquidGlass.surfaceSettings(
-                                      context,
-                                      quality: GlassQuality.standard,
-                                    ),
+                                    settings:
+                                        HazukiLiquidGlass.navigationSettings(
+                                          context,
+                                        ),
                                     shape: const LiquidRoundedSuperellipse(
                                       borderRadius: 30,
                                     ),
@@ -425,11 +421,11 @@ void main() {
               ).computeLuminance();
             }
 
-            // Broad artwork remains distinct under the light 2px blur.
+            // Match the default material's contrast over 32px stripes.
             // Sample well inside adjacent stripes, clear of the glass rim.
             expect(
               luminanceAt(112) - luminanceAt(144),
-              greaterThan(reader ? 0.6 : 0.75),
+              closeTo(brightness == Brightness.light ? 0.712 : 0.426, 0.01),
             );
           } finally {
             snapshot.dispose();
@@ -440,13 +436,12 @@ void main() {
     );
   }
 
-  testWidgets('navigation tint follows the app theme container colour', (
+  testWidgets('navigation uses the default light and dark glass materials', (
     tester,
   ) async {
     await tester.runAsync(HazukiLiquidGlass.initialize);
     final mode = ValueNotifier(ThemeMode.light);
     addTearDown(mode.dispose);
-    late BuildContext pageContext;
     await tester.pumpWidget(
       HazukiLiquidGlass.wrap(
         child: ValueListenableBuilder<ThemeMode>(
@@ -457,7 +452,6 @@ void main() {
             themeMode: themeMode,
             home: Builder(
               builder: (context) {
-                pageContext = context;
                 return Scaffold(
                   bottomNavigationBar: HomeBottomNavigation(
                     currentIndex: 0,
@@ -474,32 +468,15 @@ void main() {
     );
     await tester.pumpAndSettle();
     final barFinder = find.byType(GlassTabBar);
-    final lightColor = tester
-        .widget<GlassTabBar>(barFinder)
-        .settings!
-        .glassColor;
-    expect(
-      lightColor,
-      Theme.of(
-        pageContext,
-      ).colorScheme.surfaceContainer.withValues(alpha: 0.16),
-    );
+    final bar = tester.widget<GlassTabBar>(barFinder);
+    expect(bar.settings, LiquidGlassSettings.ios27Light);
+    expect(bar.indicatorSettings, isNull);
 
     mode.value = ThemeMode.dark;
     await tester.pumpAndSettle();
-    final darkColor = tester
-        .widget<GlassTabBar>(barFinder)
-        .settings!
-        .glassColor;
     expect(
-      darkColor,
-      Theme.of(
-        pageContext,
-      ).colorScheme.surfaceContainer.withValues(alpha: 0.16),
-    );
-    expect(
-      lightColor.computeLuminance(),
-      greaterThan(darkColor.computeLuminance()),
+      tester.widget<GlassTabBar>(barFinder).settings,
+      LiquidGlassSettings.ios27Dark,
     );
     expect(tester.takeException(), isNull);
   });

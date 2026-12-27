@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
@@ -96,11 +98,14 @@ void _sourceSwitchMorphTests(bool glassEnabled) {
         locale: const Locale('en'),
         localizationsDelegates: hazukiLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(disableAnimations: disableAnimations),
-          child: child!,
+        builder: (context, child) => RepaintBoundary(
+          key: const ValueKey('scene'),
+          child: MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(disableAnimations: disableAnimations),
+            child: child!,
+          ),
         ),
         home: StatefulBuilder(
           builder: (context, setState) {
@@ -131,8 +136,7 @@ void _sourceSwitchMorphTests(bool glassEnabled) {
                         sourceSwitchDialogOpenListenable: dialogOpenState,
                         onSwitchSourceWithMorph: (origin) async {
                           if (dialogOpen) return;
-                          dialogOpenState.value = true;
-                          setState(() => dialogOpen = true);
+                          dialogOpen = true;
                           var buttonRestored = false;
                           void restoreButton() {
                             if (buttonRestored) return;
@@ -148,6 +152,10 @@ void _sourceSwitchMorphTests(bool glassEnabled) {
                               context,
                               sourceService: gateway,
                               morphOrigin: origin,
+                              onDialogOpening: () {
+                                dialogOpenState.value = true;
+                                setState(() => dialogOpen = true);
+                              },
                               onSourceSwitched: () async {
                                 await onSourceSwitched?.call();
                               },
@@ -172,6 +180,29 @@ void _sourceSwitchMorphTests(bool glassEnabled) {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('pill stays visible until the route takes over', (tester) async {
+    final ready = Completer<void>();
+    when(() => gateway.activeSourceKey).thenReturn(null);
+    when(gateway.loadActiveSourcePreference).thenAnswer((_) => ready.future);
+    await pumpHome(tester);
+    final origin = tester.getRect(button);
+    await tester.tap(button);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(buttonOpacity(tester), 1);
+    expect(morph, findsNothing);
+    await tester.tap(button);
+    verify(gateway.loadActiveSourcePreference).called(1);
+    when(() => gateway.activeSourceKey).thenReturn(activeSource);
+    ready.complete();
+    await tester.pump();
+    expect(buttonOpacity(tester), 0);
+    expect(surfaceRect(tester), origin);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(buttonOpacity(tester), 1);
+  });
+
   testWidgets(
     'drawer picker expands from its pill and returns before restoring it',
     (tester) async {
@@ -179,6 +210,8 @@ void _sourceSwitchMorphTests(bool glassEnabled) {
       final origin = tester.getRect(button);
       expect(origin.size, const Size(32, 22));
       await tester.tap(button);
+      verifyNever(gateway.loadActiveSourcePreference);
+      expect(dialogOpenState.value, isTrue);
       await tester.pump();
       expect(buttonOpacity(tester), 0);
       expect(surfaceRect(tester), origin);
@@ -191,7 +224,17 @@ void _sourceSwitchMorphTests(bool glassEnabled) {
         expect(container.quality, HazukiLiquidGlass.navigationQuality);
         expect(
           container.settings,
-          HazukiLiquidGlass.readerSettings(tester.element(glassSurface)),
+          HazukiLiquidGlass.navigationSettings(
+            tester.element(glassSurface),
+          ).copyWith(
+            maxOpticalSize: HazukiLiquidGlass.navigationControlHeight,
+            blur: 1.5,
+            frost: 0,
+            rimShade: 0,
+            rimLight: 0.22,
+            edgeAbsorption: 0,
+            shadow: const [],
+          ),
         );
         expect(tester.getRect(glassSurface), origin);
         expect(
@@ -218,7 +261,13 @@ void _sourceSwitchMorphTests(bool glassEnabled) {
       await tester.pump();
       expect(buttonOpacity(tester), 0);
       expect(surfaceRect(tester), expanded);
+      final closingMorph = tester.widget<FavoriteFoldersButtonMorph>(morph);
       await tester.pump(const Duration(milliseconds: 280));
+      expect(
+        tester.widget<FavoriteFoldersButtonMorph>(morph),
+        same(closingMorph),
+      );
+      expect(closingMorph.child, isA<RepaintBoundary>());
       expect(surfaceRect(tester).width, inExclusiveRange(32, expanded.width));
       expect(buttonOpacity(tester), 0);
       await tester.pumpAndSettle();
@@ -227,6 +276,77 @@ void _sourceSwitchMorphTests(bool glassEnabled) {
       expect(tester.takeException(), isNull);
     },
   );
+
+  if (glassEnabled) {
+    testWidgets('glass pill matches the first and last morph frames', (
+      tester,
+    ) async {
+      await pumpHome(tester);
+      final rect = tester.getRect(button);
+      Future<List<int>> pixels() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(const ValueKey('scene')),
+        );
+        final scene = boundary.debugLayer! as OffsetLayer;
+        return (await tester.runAsync(() async {
+          final image = await scene.toImage(rect);
+          try {
+            final data = (await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            ))!;
+            return data.buffer.asUint8List();
+          } finally {
+            image.dispose();
+          }
+        }))!;
+      }
+
+      final idle = await pixels();
+      Future<void> compare() async {
+        final current = await pixels();
+        // Allow minor antialiasing differences along the transformed outline.
+        for (var i = 0; i < idle.length; i++) {
+          expect(current[i], closeTo(idle[i], 8), reason: 'RGBA byte $i');
+        }
+      }
+
+      await tester.tap(button);
+      await tester.pump();
+      await compare();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 559));
+      await compare();
+      await tester.pumpAndSettle();
+      expect(await pixels(), idle);
+    });
+    testWidgets('closing reuses one glass layout through the return pulse', (
+      tester,
+    ) async {
+      await pumpHome(tester);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      final glass = find.byKey(
+        const ValueKey('home-source-switch-liquid-glass-surface'),
+      );
+      final expanded = tester.getSize(glass);
+      final sizes = <Size>{expanded};
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      for (var frame = 0; frame < 34; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        sizes.add(tester.getSize(glass));
+        expect(
+          tester.getRect(glass),
+          rectMoreOrLessEquals(surfaceRect(tester)),
+        );
+      }
+      expect(tester.getRect(glass).width, lessThan(expanded.width / 2));
+      expect(sizes.length, 1);
+      await tester.pumpAndSettle();
+    });
+  }
 
   testWidgets('open picker and pill follow the glass setting immediately', (
     tester,
@@ -244,7 +364,7 @@ void _sourceSwitchMorphTests(bool glassEnabled) {
       expect(container.quality, HazukiLiquidGlass.navigationQuality);
       expect(
         container.settings,
-        HazukiLiquidGlass.navigationSettings(tester.element(glassButton)),
+        HazukiLiquidGlass.sourceSwitchSettings(tester.element(glassButton)),
       );
     }
     await tester.tap(button);

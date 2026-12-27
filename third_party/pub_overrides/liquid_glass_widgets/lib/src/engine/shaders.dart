@@ -22,6 +22,9 @@ abstract class ShaderKeys {
   static final blendedGeometry =
       '${_shadersRoot}shaders/liquid_glass_geometry_blended.frag';
 
+  static final pairGeometry =
+      '${_shadersRoot}shaders/liquid_glass_geometry_pair.frag';
+
   static final liquidGlassRender =
       '${_shadersRoot}shaders/liquid_glass_render.frag';
 }

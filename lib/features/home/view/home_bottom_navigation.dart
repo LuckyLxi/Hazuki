@@ -52,6 +52,7 @@ class _HomeBottomNavigationState extends State<HomeBottomNavigation>
   late Color _accent;
 
   late final GlassMorphController _backToTopMorph;
+  Object _tabContentKey = Object();
 
   late final List<AnimationController> _controllers;
   late final List<Animation<double>> _scaleAnims;
@@ -125,6 +126,15 @@ class _HomeBottomNavigationState extends State<HomeBottomNavigation>
   @override
   void didUpdateWidget(covariant HomeBottomNavigation oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Crossing the scroll threshold only changes the trailing action.
+    // Retain the tab subtree on the first spring frame as well.
+    if (oldWidget.currentIndex != widget.currentIndex ||
+        oldWidget.layoutScale != widget.layoutScale ||
+        oldWidget.discoverLabel != widget.discoverLabel ||
+        oldWidget.favoriteLabel != widget.favoriteLabel ||
+        oldWidget.onDestinationSelected != widget.onDestinationSelected) {
+      _tabContentKey = Object();
+    }
     if (oldWidget.currentIndex != widget.currentIndex) {
       // Snap back the old item instantly
       _controllers[oldWidget.currentIndex].reverse();
@@ -144,6 +154,7 @@ class _HomeBottomNavigationState extends State<HomeBottomNavigation>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _tabContentKey = Object();
     final theme = Theme.of(context);
     final seed = theme.colorScheme.primary;
     if (_accentSeed != seed || _accentBrightness != theme.brightness) {
@@ -182,99 +193,90 @@ class _HomeBottomNavigationState extends State<HomeBottomNavigation>
     ];
 
     if (HazukiLiquidGlass.isAvailable) {
-      return AnimatedBuilder(
-        animation: _backToTopMorph,
-        builder: (context, _) {
-          final morphState = _backToTopMorph.computeState(
-            finalDx: 91 * scale,
-            finalDy: 0,
-          );
-          final buttonScale = morphState.sizeT.clamp(0.0, 1.0).toDouble();
-          return Padding(
-            padding: EdgeInsets.only(bottom: bottomPadding),
-            child: SizedBox(
-              height:
-                  (HomeBottomNavigation.floatingBarHeight +
-                      HomeBottomNavigation.floatingVerticalPadding * 2) *
-                  scale,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final extraWidth =
-                      (8 + HazukiLiquidGlass.navigationControlHeight) * scale;
-                  final navigationWidth = _navigationWidth(
-                    constraints.maxWidth,
+      final tabs = [
+        GlassTab(
+          icon: Icon(Icons.explore_outlined, shadows: shadows),
+          activeIcon: Icon(Icons.explore, shadows: shadows),
+          label: widget.discoverLabel,
+          semanticLabel: widget.discoverLabel,
+        ),
+        GlassTab(
+          icon: Icon(Icons.favorite_border, shadows: shadows),
+          activeIcon: Icon(Icons.favorite, shadows: shadows),
+          label: widget.favoriteLabel,
+          semanticLabel: widget.favoriteLabel,
+        ),
+      ];
+      final backToTopIcon = Icon(
+        Icons.vertical_align_top_rounded,
+        color: foreground,
+        shadows: shadows,
+      );
+      return Padding(
+        padding: EdgeInsets.only(bottom: bottomPadding),
+        child: SizedBox(
+          height:
+              (HomeBottomNavigation.floatingBarHeight +
+                  HomeBottomNavigation.floatingVerticalPadding * 2) *
+              scale,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final extraWidth =
+                  (8 + HazukiLiquidGlass.navigationControlHeight) * scale;
+              final navigationWidth = _navigationWidth(constraints.maxWidth);
+              final combinedWidth = navigationWidth + extraWidth;
+              // Keep the destinations centred where space allows, and
+              // reserve room for the merging action on narrow screens.
+              final navigationLeft =
+                  ((constraints.maxWidth - navigationWidth) / 2).clamp(
+                    0.0,
+                    (constraints.maxWidth - combinedWidth - 12 * scale).clamp(
+                      0.0,
+                      double.infinity,
+                    ),
                   );
-                  final combinedWidth = navigationWidth + extraWidth;
-                  // Keep the destinations centred where space allows, and
-                  // reserve room for the merging action on narrow screens.
-                  final navigationLeft =
-                      ((constraints.maxWidth - navigationWidth) / 2).clamp(
-                        0.0,
-                        (constraints.maxWidth - combinedWidth - 12 * scale)
-                            .clamp(0.0, double.infinity),
-                      );
 
-                  return Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Positioned(
-                        key: const ValueKey(
-                          'home-bottom-navigation-glass-anchor',
-                        ),
-                        left: navigationLeft,
-                        width: navigationWidth,
-                        top: 0,
-                        bottom: 0,
-                        child: const SizedBox.shrink(),
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned(
+                    key: const ValueKey('home-bottom-navigation-glass-anchor'),
+                    left: navigationLeft,
+                    width: navigationWidth,
+                    top: 0,
+                    bottom: 0,
+                    child: const SizedBox.shrink(),
+                  ),
+                  Positioned(
+                    left: navigationLeft,
+                    width: combinedWidth,
+                    top: 0,
+                    child: MediaQuery(
+                      data: MediaQuery.of(context).copyWith(
+                        platformBrightness: Theme.of(context).brightness,
                       ),
-                      Positioned(
-                        left: navigationLeft,
-                        width: combinedWidth,
-                        top: 0,
-                        child: MediaQuery(
-                          data: MediaQuery.of(context).copyWith(
-                            platformBrightness: Theme.of(context).brightness,
-                          ),
-                          child: GlassTabBar.bottom(
+                      child: AnimatedBuilder(
+                        animation: _backToTopMorph,
+                        builder: (context, _) {
+                          final morphState = _backToTopMorph.computeState(
+                            finalDx: 91 * scale,
+                            finalDy: 0,
+                          );
+                          final buttonScale = morphState.sizeT
+                              .clamp(0.0, 1.0)
+                              .toDouble();
+                          return GlassTabBar.bottom(
                             key: const ValueKey(
                               'home-bottom-navigation-premium',
                             ),
-                            tabs: [
-                              GlassTab(
-                                icon: Icon(
-                                  Icons.explore_outlined,
-                                  shadows: shadows,
-                                ),
-                                activeIcon: Icon(
-                                  Icons.explore,
-                                  shadows: shadows,
-                                ),
-                                label: widget.discoverLabel,
-                                semanticLabel: widget.discoverLabel,
-                              ),
-                              GlassTab(
-                                icon: Icon(
-                                  Icons.favorite_border,
-                                  shadows: shadows,
-                                ),
-                                activeIcon: Icon(
-                                  Icons.favorite,
-                                  shadows: shadows,
-                                ),
-                                label: widget.favoriteLabel,
-                                semanticLabel: widget.favoriteLabel,
-                              ),
-                            ],
+                            tabs: tabs,
                             selectedIndex: widget.currentIndex,
                             onTabSelected: widget.onDestinationSelected,
                             extraButton: GlassTabBarExtraButton(
+                              tabContentKey: _tabContentKey,
                               icon: Opacity(
                                 opacity: buttonScale,
-                                child: Icon(
-                                  Icons.vertical_align_top_rounded,
-                                  color: foreground,
-                                  shadows: shadows,
-                                ),
+                                child: backToTopIcon,
                               ),
                               onTap: widget.onBackToTopPressed ?? () {},
                               label: widget.backToTopLabel,
@@ -295,8 +297,6 @@ class _HomeBottomNavigationState extends State<HomeBottomNavigation>
                             quality: HazukiLiquidGlass.navigationQuality,
                             adaptiveBrightness: false,
                             magnification: 1.2,
-                            indicatorSettings:
-                                HazukiLiquidGlass.indicatorSettings,
                             horizontalPadding: 12 * scale,
                             verticalPadding:
                                 HomeBottomNavigation.floatingVerticalPadding *
@@ -329,22 +329,19 @@ class _HomeBottomNavigationState extends State<HomeBottomNavigation>
                               shadows: shadows,
                             ),
                             interactionBehavior: GlassInteractionBehavior.full,
-                            indicatorColor:
-                                (isDark ? Colors.white : Colors.black)
-                                    .withValues(alpha: 0.1),
                             settings: HazukiLiquidGlass.navigationSettings(
                               context,
                             ),
-                          ),
-                        ),
+                          );
+                        },
                       ),
-                    ],
-                  );
-                },
-              ),
-            ),
-          );
-        },
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
       );
     }
 

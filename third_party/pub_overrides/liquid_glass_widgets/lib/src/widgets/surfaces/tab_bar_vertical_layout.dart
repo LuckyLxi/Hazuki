@@ -15,6 +15,7 @@ import '../../../widgets/input/glass_text_field.dart';
 import '../../../widgets/interactive/glass_button.dart';
 import '../../../widgets/surfaces/glass_tab_bar.dart';
 import '../../../widgets/surfaces/glass_vertical_bar.dart';
+import 'tab_bar_bottom_internal.dart' show resolveDefaultSelectedTabColor;
 import 'tab_bar_drag_gesture_mixin.dart';
 import 'vertical_bar_reservation.dart';
 import 'vertical_bar_title_row.dart';
@@ -205,10 +206,16 @@ class _TabBarVerticalLayoutState extends State<TabBarVerticalLayout>
   /// Where the finger came down, which a drag is measured from.
   Offset? _downPosition;
 
+  void _cancelLabelTimer() {
+    _labelTimer?.cancel();
+    _labelTimer = null;
+  }
+
   void _onPointerMove(PointerMoveEvent event) {
     final down = _downPosition;
     if (_labelled || down == null) return;
     if ((event.position - down).distance > TabBarVerticalLayout._dragSlop) {
+      _cancelLabelTimer();
       setState(() => _labelled = true);
     }
   }
@@ -218,8 +225,9 @@ class _TabBarVerticalLayoutState extends State<TabBarVerticalLayout>
     super.onBarPointerDown(position);
     final slot = super.tabIndexFromGlobal(position);
     _downPosition = position;
-    _labelTimer?.cancel();
+    _cancelLabelTimer();
     _labelTimer = Timer(TabBarVerticalLayout._labelDelay, () {
+      _labelTimer = null;
       if (mounted && (tabIsDown || tabIsDragging)) {
         setState(() => _labelled = true);
       }
@@ -233,14 +241,30 @@ class _TabBarVerticalLayoutState extends State<TabBarVerticalLayout>
   }
 
   @override
+  void onBarPointerUp(Offset position) {
+    _cancelLabelTimer();
+    _downPosition = null;
+    super.onBarPointerUp(position);
+  }
+
+  @override
+  void onBarPointerCancel(Offset position) {
+    _cancelLabelTimer();
+    _downPosition = null;
+    super.onBarPointerCancel(position);
+  }
+
+  @override
   void onBarDragStart(DragStartDetails d) {
     super.onBarDragStart(d);
+    _cancelLabelTimer();
     setState(() => _labelled = true);
   }
 
   @override
   void dispose() {
-    _labelTimer?.cancel();
+    _cancelLabelTimer();
+    _downPosition = null;
     super.dispose();
   }
 
@@ -637,6 +661,7 @@ class _TabBarVerticalLayoutState extends State<TabBarVerticalLayout>
             button: true,
             selected: selected,
             label: tab.semanticLabel ?? tab.label,
+            identifier: tab.semanticsIdentifier,
             onTap: () => notifyTabChanged(slot),
             child: content,
           )
@@ -688,7 +713,8 @@ class _TabBarVerticalLayoutState extends State<TabBarVerticalLayout>
     // search is active.
     final selectedSlot = searching ? tabs.length : widget.selectedIndex;
     final label = CupertinoColors.label.resolveFrom(context);
-    final selectedColor = widget.selectedIconColor ?? label;
+    final selectedColor = widget.selectedIconColor ??
+        resolveDefaultSelectedTabColor(context, label);
     final unselectedColor = widget.unselectedIconColor ?? label;
     // The capsule sits in the strip's column: its inner edge
     // GlassVerticalBarMetrics.inset from the content, the rest of the strip

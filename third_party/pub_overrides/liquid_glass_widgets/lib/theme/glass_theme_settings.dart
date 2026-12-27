@@ -1,7 +1,9 @@
 import 'dart:ui' show lerpDouble;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart';
 
+import '../constants/glass_defaults.dart';
 import '../src/engine/liquid_glass_settings.dart';
 import '../types/glass_specular_sharpness.dart';
 
@@ -68,7 +70,161 @@ class GlassThemeSettings {
     this.rimLight,
     this.bodyShade,
     this.lensModel,
+    this.shadowElevation,
+    this.shadow,
+    this.sizeAdaptive,
   });
+
+  /// Classic `v1.x` surface preset in the light appearance, matching
+  /// [LiquidGlassSettings.classicLight].
+  static const GlassThemeSettings classicLight = GlassThemeSettings(
+    thickness: 12.0,
+    blur: 5.0,
+    glassColor: Color.fromRGBO(210, 220, 240, 0.12),
+    lightAngle: 2.356,
+    lightIntensity: 0.85,
+    ambientStrength: 0.15,
+    refractiveIndex: 1.2,
+    saturation: 1.2,
+    chromaticAberration: 0.02,
+  );
+
+  /// Classic `v1.x` surface preset in the dark appearance, matching
+  /// [LiquidGlassSettings.classicDark].
+  static const GlassThemeSettings classicDark = GlassThemeSettings(
+    thickness: 10.0,
+    blur: 4.0,
+    glassColor: Color.fromRGBO(255, 255, 255, 0.08),
+    lightAngle: 2.356,
+    lightIntensity: 0.7,
+    ambientStrength: 0.0,
+    refractiveIndex: 1.2,
+    saturation: 1.2,
+    chromaticAberration: 0.01,
+  );
+
+  /// iOS 26.0 `glassEffect(.regular)` in the light appearance, matching
+  /// [LiquidGlassSettings.ios26Light].
+  static const GlassThemeSettings ios26Light = GlassThemeSettings(
+    glassColor: Color(0x9EFBFBFF),
+    saturation: 2.1,
+    blur: 0.6,
+    blurWeight: 0.8,
+    frost: 3.0,
+    frostOpacity: 1.0,
+    frostClamp: 0.44,
+    frostWeight: 1.0,
+    thickness: 32,
+    refractiveIndex: 1.24,
+    lensModel: GlassLensModel.paraxial,
+    lightAngle: 1.5707963267948966,
+    lightIntensity: 0,
+    ambientStrength: 0,
+    fresnelStrength: 0,
+    chromaticAberration: 0,
+    edgeAbsorption: 0.02,
+    rimShade: 0,
+    rimLight: 1.0,
+    bodyShade: 0,
+    shadow: [
+      BoxShadow(
+        color: Color(0x0F000000),
+        blurRadius: 12,
+        offset: Offset(0, 6),
+      ),
+    ],
+    sizeAdaptive: true,
+  );
+
+  /// iOS 26.0 `glassEffect(.regular)` in the dark appearance, matching
+  /// [LiquidGlassSettings.ios26Dark].
+  static const GlassThemeSettings ios26Dark = GlassThemeSettings(
+    glassColor: Color(0x19FFFFFF),
+    saturation: 1.4,
+    blur: 0.6,
+    blurWeight: 2.5,
+    frost: 3.0,
+    frostOpacity: 1.0,
+    frostClamp: -0.49,
+    frostWeight: 1.0,
+    thickness: 32,
+    refractiveIndex: 1.24,
+    lensModel: GlassLensModel.paraxial,
+    lightAngle: GlassDefaults.lightAngle,
+    lightIntensity: 0.18,
+    ambientStrength: 0.05,
+    fresnelStrength: 0.30,
+    chromaticAberration: 0,
+    edgeAbsorption: 0.035,
+    rimShade: 0,
+    rimShadeEnds: 0,
+    rimLight: 0.22,
+    bodyShade: 0.0,
+    shadowElevation: 0,
+    sizeAdaptive: true,
+  );
+
+  /// iOS 27 `glassEffect(.regular)` in the light appearance, matching
+  /// [LiquidGlassSettings.ios27Light].
+  static const GlassThemeSettings ios27Light = GlassThemeSettings(
+    glassColor: Color(0x87F8F8F8),
+    saturation: 2.1,
+    blur: 0.6,
+    blurWeight: 0.8,
+    frost: 8,
+    frostOpacity: 0.5,
+    frostClamp: 0.4,
+    frostWeight: 2.0,
+    thickness: 32,
+    refractiveIndex: 1.24,
+    lensModel: GlassLensModel.paraxial,
+    lightAngle: 1.5707963267948966,
+    lightIntensity: 0,
+    ambientStrength: 0,
+    fresnelStrength: 0,
+    chromaticAberration: 0,
+    edgeAbsorption: 0.035,
+    rimShade: 1,
+    rimShadeEnds: 0.3,
+    rimLight: 1,
+    bodyShade: 0,
+    shadow: [
+      BoxShadow(
+        color: Color(0x0A000000),
+        blurRadius: 10,
+        offset: Offset(0, 7),
+      ),
+    ],
+    sizeAdaptive: true,
+  );
+
+  /// iOS 27 `glassEffect(.regular)` in the dark appearance, matching
+  /// [LiquidGlassSettings.ios27Dark].
+  static const GlassThemeSettings ios27Dark = GlassThemeSettings(
+    glassColor: Color(0x1FFFFFFF),
+    saturation: 1.4,
+    blur: 0.6,
+    blurWeight: 2.5,
+    frost: 8,
+    frostOpacity: 0.5,
+    frostClamp: -0.45,
+    frostWeight: 1.0,
+    thickness: 32,
+    refractiveIndex: 1.24,
+    lensModel: GlassLensModel.paraxial,
+    lightAngle: -1.5707963267948966,
+    lightIntensity: 0,
+    ambientStrength: 0,
+    fresnelStrength: 0,
+    chromaticAberration: 0,
+    edgeAbsorption: 0.035,
+    rimShade: 1,
+    rimShadeEnds: 0,
+    rimLight: 1.15,
+    bodyShade: 0.28,
+    shadowElevation: 0,
+    sizeAdaptive: true,
+  );
 
   /// See [LiquidGlassSettings.visibility].
   final double? visibility;
@@ -139,6 +295,15 @@ class GlassThemeSettings {
   /// See [LiquidGlassSettings.lensModel].
   final GlassLensModel? lensModel;
 
+  /// See [LiquidGlassSettings.shadowElevation].
+  final double? shadowElevation;
+
+  /// See [LiquidGlassSettings.shadow].
+  final List<BoxShadow>? shadow;
+
+  /// See [LiquidGlassSettings.sizeAdaptive].
+  final bool? sizeAdaptive;
+
   /// Returns a new [LiquidGlassSettings] by applying this override onto [base].
   ///
   /// Only non-null fields in this override replace the corresponding
@@ -163,8 +328,8 @@ class GlassThemeSettings {
       glowIntensity: base.glowIntensity,
       specularSharpness: specularSharpness ?? base.specularSharpness,
       standardOpacityMultiplier: base.standardOpacityMultiplier,
-      shadowElevation: base.shadowElevation,
-      shadow: base.shadow,
+      shadowElevation: shadowElevation ?? base.shadowElevation,
+      shadow: shadow ?? base.shadow,
       whitenStrength: base.whitenStrength,
       whitenGated: base.whitenGated,
       edgeAbsorption: edgeAbsorption ?? base.edgeAbsorption,
@@ -177,6 +342,59 @@ class GlassThemeSettings {
       blurWeight: blurWeight ?? base.blurWeight,
       backerColor: base.backerColor,
       platformViewFallbackColor: base.platformViewFallbackColor,
+      sizeAdaptive: sizeAdaptive ?? base.sizeAdaptive,
+    );
+  }
+
+  /// Applies only the fields of this override that differ from [baseline] onto
+  /// [base].
+  ///
+  /// [baseline] is the default surface the override was derived from
+  /// (for example [GlassThemeSettings.ios27Light] or
+  /// [GlassThemeSettings.classicLight], which is also what
+  /// [GlassThemeData.simple] copies and tweaks). A field that still equals
+  /// [baseline] is treated as "not set by the app" and left to [base], so a
+  /// dedicated preset such as [LiquidGlassSettings.ios27Light] or
+  /// [LiquidGlassSettings.classicTabBar] is not overwritten by general surface
+  /// defaults it was never meant to inherit.
+  ///
+  /// Fields that differ from [baseline] are applied exactly as [applyTo]
+  /// would. Consequently an override cannot express "set this field to the
+  /// baseline value" — pass explicit `settings` to the widget for that.
+  LiquidGlassSettings applyDeltaTo(
+    LiquidGlassSettings base,
+    GlassThemeSettings baseline,
+  ) {
+    T? pick<T>(T? value, T? baselineValue) =>
+        (value != null && value != baselineValue) ? value : null;
+    return base.copyWith(
+      visibility: pick(visibility, baseline.visibility),
+      glassColor: pick(glassColor, baseline.glassColor),
+      thickness: pick(thickness, baseline.thickness),
+      blur: pick(blur, baseline.blur),
+      frost: pick(frost, baseline.frost),
+      frostOpacity: pick(frostOpacity, baseline.frostOpacity),
+      frostClamp: pick(frostClamp, baseline.frostClamp),
+      frostWeight: pick(frostWeight, baseline.frostWeight),
+      blurWeight: pick(blurWeight, baseline.blurWeight),
+      chromaticAberration:
+          pick(chromaticAberration, baseline.chromaticAberration),
+      lightAngle: pick(lightAngle, baseline.lightAngle),
+      lightIntensity: pick(lightIntensity, baseline.lightIntensity),
+      ambientStrength: pick(ambientStrength, baseline.ambientStrength),
+      fresnelStrength: pick(fresnelStrength, baseline.fresnelStrength),
+      refractiveIndex: pick(refractiveIndex, baseline.refractiveIndex),
+      saturation: pick(saturation, baseline.saturation),
+      specularSharpness: pick(specularSharpness, baseline.specularSharpness),
+      edgeAbsorption: pick(edgeAbsorption, baseline.edgeAbsorption),
+      rimShade: pick(rimShade, baseline.rimShade),
+      rimShadeEnds: pick(rimShadeEnds, baseline.rimShadeEnds),
+      rimLight: pick(rimLight, baseline.rimLight),
+      bodyShade: pick(bodyShade, baseline.bodyShade),
+      lensModel: pick(lensModel, baseline.lensModel),
+      shadowElevation: pick(shadowElevation, baseline.shadowElevation),
+      shadow: listEquals(shadow, baseline.shadow) ? null : shadow,
+      sizeAdaptive: pick(sizeAdaptive, baseline.sizeAdaptive),
     );
   }
 
@@ -233,6 +451,12 @@ class GlassThemeSettings {
       rimLight: _lerpDoubleField(a.rimLight, b.rimLight, t),
       bodyShade: _lerpDoubleField(a.bodyShade, b.bodyShade, t),
       lensModel: t < 0.5 ? a.lensModel : b.lensModel,
+      shadowElevation:
+          _lerpDoubleField(a.shadowElevation, b.shadowElevation, t),
+      shadow: (a.shadow == null || b.shadow == null)
+          ? (t < 0.5 ? a.shadow : b.shadow)
+          : BoxShadow.lerpList(a.shadow, b.shadow, t),
+      sizeAdaptive: t < 0.5 ? a.sizeAdaptive : b.sizeAdaptive,
     );
   }
 
@@ -271,6 +495,9 @@ class GlassThemeSettings {
     double? rimLight,
     double? bodyShade,
     GlassLensModel? lensModel,
+    double? shadowElevation,
+    List<BoxShadow>? shadow,
+    bool? sizeAdaptive,
   }) {
     return GlassThemeSettings(
       visibility: visibility ?? this.visibility,
@@ -296,6 +523,9 @@ class GlassThemeSettings {
       rimLight: rimLight ?? this.rimLight,
       bodyShade: bodyShade ?? this.bodyShade,
       lensModel: lensModel ?? this.lensModel,
+      shadowElevation: shadowElevation ?? this.shadowElevation,
+      shadow: shadow ?? this.shadow,
+      sizeAdaptive: sizeAdaptive ?? this.sizeAdaptive,
     );
   }
 
@@ -326,7 +556,10 @@ class GlassThemeSettings {
           rimShadeEnds == other.rimShadeEnds &&
           rimLight == other.rimLight &&
           bodyShade == other.bodyShade &&
-          lensModel == other.lensModel;
+          lensModel == other.lensModel &&
+          shadowElevation == other.shadowElevation &&
+          listEquals(shadow, other.shadow) &&
+          sizeAdaptive == other.sizeAdaptive;
 
   @override
   int get hashCode => Object.hashAll([
@@ -353,6 +586,9 @@ class GlassThemeSettings {
         rimLight,
         bodyShade,
         lensModel,
+        shadowElevation,
+        shadow == null ? null : Object.hashAll(shadow!),
+        sizeAdaptive,
       ]);
 
   @override

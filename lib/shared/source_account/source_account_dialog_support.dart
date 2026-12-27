@@ -9,6 +9,7 @@ Future<T?> showHomeAnimatedDialog<T>(
   required Widget child,
   bool barrierDismissible = true,
   bool useGlassTransition = false,
+  bool blurBackground = true,
 }) {
   final clearGlass = useGlassTransition && HazukiLiquidGlass.isAvailable;
   return showGeneralDialog<T>(
@@ -39,17 +40,18 @@ Future<T?> showHomeAnimatedDialog<T>(
             children: [
               // Backdrop filters must read the page directly, without an
               // ancestor opacity layer isolating them during the transition.
-              IgnorePointer(
-                child: ClipRect(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(
-                      sigmaX: (clearGlass ? 1.2 : 8) * progress,
-                      sigmaY: (clearGlass ? 1.2 : 8) * progress,
+              if (blurBackground)
+                IgnorePointer(
+                  child: ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(
+                        sigmaX: (clearGlass ? 1.2 : 8) * progress,
+                        sigmaY: (clearGlass ? 1.2 : 8) * progress,
+                      ),
+                      child: const SizedBox.expand(),
                     ),
-                    child: const SizedBox.expand(),
                   ),
                 ),
-              ),
               ScaleTransition(
                 scale: Tween<double>(begin: 0.94, end: 1).animate(curved),
                 child: useGlassTransition

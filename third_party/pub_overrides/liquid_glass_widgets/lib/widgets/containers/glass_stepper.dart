@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../src/renderer/liquid_glass_renderer.dart';
 import '../../theme/glass_theme.dart';
+import '../../theme/glass_theme_helpers.dart';
 import '../../types/glass_quality.dart';
 import '../shared/adaptive_glass.dart';
 import '../shared/glass_focus_region.dart';
@@ -165,6 +166,25 @@ class _GlassStepperState extends State<GlassStepper> {
   // Auto-repeat timers
   Timer? _repeatTimer;
   Timer? _delayTimer;
+  bool? _repeatingIncrement;
+
+  @override
+  void didUpdateWidget(covariant GlassStepper oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.autoRepeat ||
+        widget.onChanged == null ||
+        widget.autoRepeatInterval != oldWidget.autoRepeatInterval) {
+      _cancelRepeat();
+    }
+    if (!_canDecrement) {
+      _decrementPressed = false;
+      if (_repeatingIncrement == false) _cancelRepeat();
+    }
+    if (!_canIncrement) {
+      _incrementPressed = false;
+      if (_repeatingIncrement == true) _cancelRepeat();
+    }
+  }
 
   @override
   void dispose() {
@@ -176,9 +196,13 @@ class _GlassStepperState extends State<GlassStepper> {
   // Value logic
   // ===========================================================================
 
-  bool get _canDecrement => widget.wraps || widget.value > widget.min + 1e-10;
+  bool get _canDecrement =>
+      widget.onChanged != null &&
+      (widget.wraps || widget.value > widget.min + 1e-10);
 
-  bool get _canIncrement => widget.wraps || widget.value < widget.max - 1e-10;
+  bool get _canIncrement =>
+      widget.onChanged != null &&
+      (widget.wraps || widget.value < widget.max - 1e-10);
 
   void _decrement() {
     if (!_canDecrement) return;
@@ -204,10 +228,42 @@ class _GlassStepperState extends State<GlassStepper> {
   // Auto-repeat
   // ===========================================================================
 
-  void _startRepeat(VoidCallback action) {
-    if (!widget.autoRepeat) return;
+  void _startRepeat({required bool isIncrement}) {
+    _cancelRepeat();
+    final canContinue = isIncrement ? _canIncrement : _canDecrement;
+    if (!widget.autoRepeat || !canContinue) return;
+    _repeatingIncrement = isIncrement;
     _delayTimer = Timer(widget.autoRepeatDelay, () {
-      _repeatTimer = Timer.periodic(widget.autoRepeatInterval, (_) => action());
+      _delayTimer = null;
+      final stillCan = isIncrement ? _canIncrement : _canDecrement;
+      if (!mounted || !widget.autoRepeat || !stillCan) {
+        _repeatingIncrement = null;
+        return;
+      }
+      _repeatTimer = Timer.periodic(widget.autoRepeatInterval, (timer) {
+        final stepAllowed = isIncrement ? _canIncrement : _canDecrement;
+        if (!mounted || !widget.autoRepeat || !stepAllowed) {
+          timer.cancel();
+          if (identical(_repeatTimer, timer)) {
+            _repeatTimer = null;
+            _repeatingIncrement = null;
+          }
+          return;
+        }
+        if (isIncrement) {
+          _increment();
+        } else {
+          _decrement();
+        }
+        final afterStep = isIncrement ? _canIncrement : _canDecrement;
+        if (!mounted || !widget.autoRepeat || !afterStep) {
+          timer.cancel();
+          if (identical(_repeatTimer, timer)) {
+            _repeatTimer = null;
+            _repeatingIncrement = null;
+          }
+        }
+      });
     });
   }
 
@@ -216,6 +272,7 @@ class _GlassStepperState extends State<GlassStepper> {
     _repeatTimer?.cancel();
     _delayTimer = null;
     _repeatTimer = null;
+    _repeatingIncrement = null;
   }
 
   // ===========================================================================
@@ -251,8 +308,14 @@ class _GlassStepperState extends State<GlassStepper> {
           shape: LiquidRoundedRectangle(
             borderRadius: widget.height / 2,
           ),
-          settings: widget.settings ?? const LiquidGlassSettings(),
-          quality: widget.quality ?? GlassQuality.standard,
+          settings: GlassThemeHelpers.resolveSettings(
+            context,
+            explicit: widget.settings,
+          ),
+          quality: GlassThemeHelpers.resolveQuality(
+            context,
+            widgetQuality: widget.quality,
+          ),
           child: ClipRRect(
             borderRadius: borderRadius,
             child: Row(
@@ -269,7 +332,7 @@ class _GlassStepperState extends State<GlassStepper> {
                     onTapDown: () {
                       setState(() => _decrementPressed = true);
                       _decrement();
-                      _startRepeat(_decrement);
+                      _startRepeat(isIncrement: false);
                     },
                     onTapUp: () {
                       setState(() => _decrementPressed = false);
@@ -305,7 +368,7 @@ class _GlassStepperState extends State<GlassStepper> {
                     onTapDown: () {
                       setState(() => _incrementPressed = true);
                       _increment();
-                      _startRepeat(_increment);
+                      _startRepeat(isIncrement: true);
                     },
                     onTapUp: () {
                       setState(() => _incrementPressed = false);

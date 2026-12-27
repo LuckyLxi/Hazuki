@@ -679,7 +679,7 @@ packages:
       path: "third_party/pub_overrides/liquid_glass_widgets"
       relative: true
     source: path
-    version: "1.13.0"
+    version: "1.33.0"
   listen:
     dependency: transitive
     description:

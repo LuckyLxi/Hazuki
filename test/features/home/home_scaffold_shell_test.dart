@@ -5,6 +5,7 @@ import 'package:hazuki/l10n/app_localizations.dart';
 import 'package:hazuki/l10n/l10n.dart';
 import 'package:hazuki/models/hazuki_models.dart';
 import 'package:hazuki/shared/favorites/favorite_app_bar_actions_state.dart';
+import 'package:hazuki/shared/discover_back_to_top_notification.dart';
 import 'package:hazuki/shared/liquid_glass_support.dart';
 import 'package:hazuki/shared/search_box_outline.dart';
 import 'package:hazuki/features/home/view/home_scaffold_shell.dart';
@@ -89,7 +90,7 @@ void main() {
             showModeToggle: false,
             currentMode: FavoritePageMode.cloud,
           ),
-          showFavoriteBackToTop: false,
+          showFavoriteBackToTop: ValueNotifier(false),
           isLogged: false,
           profileLoading: false,
           avatarUrl: '',
@@ -122,6 +123,16 @@ void main() {
 
     expect(find.text('discover child'), findsOneWidget);
     expect(find.text('favorite child'), findsOneWidget);
+    final header = find.byKey(const ValueKey('home-app-bar-repaint-boundary'));
+    final originalHeader = tester.widget(header);
+    for (final visible in [true, false]) {
+      DiscoverBackToTopNotification(
+        visible: visible,
+        onPressed: () {},
+      ).dispatch(tester.element(find.text('discover child')));
+      await tester.pump();
+      expect(tester.widget(header), same(originalHeader));
+    }
     // Body and header use disjoint rasters. Nesting a header snapshot inside
     // a page snapshot captures the same pixels twice on every drawer motion.
     final snapshots = find.byType(HomeDrawerSnapshot);

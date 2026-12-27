@@ -222,7 +222,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (!_scrollController.hasClients) return;
     final showBackToTop = _scrollController.position.pixels > 520;
     if (showBackToTop != _showBackToTop) {
-      setState(() => _showBackToTop = showBackToTop);
+      _showBackToTop = showBackToTop;
+      if (!HazukiLiquidGlass.isAvailable) setState(() {});
       _notifyBackToTop();
     }
     if (widget.usePinnedSearchInAppBar) return;

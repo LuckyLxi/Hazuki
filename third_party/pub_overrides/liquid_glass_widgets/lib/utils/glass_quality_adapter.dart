@@ -105,20 +105,33 @@ class GlassQualityAdapter {
   GlassQualityAdapter({
     required this.minQuality,
     required this.maxQuality,
-    required this.targetFrameMs,
+    required int targetFrameMs,
     required this.allowStepUp,
     required void Function(GlassQuality from, GlassQuality to) onQualityChanged,
     this.initialQuality,
-    this.warmupPremiumThresholdMs = 20.0,
-    this.warmupStandardThresholdMs = 28.0,
+    double warmupPremiumThresholdMs = 20.0,
+    double warmupStandardThresholdMs = 28.0,
+    double displayRefreshRate = 60.0,
     void Function(GlassQuality settled, double p75Ms, int frames)?
         onWarmupComplete,
     this.frostStep = false,
     void Function(bool frostEnabled)? onFrostChanged,
-  })  : _onQualityChanged = onQualityChanged,
+    bool Function()? hasActiveScrollEdgeBlur,
+    void Function(bool scrollEdgeBlurEnabled)? onScrollEdgeBlurChanged,
+  })  : _targetFrameMs = targetFrameMs,
+        _warmupPremiumThresholdMs = warmupPremiumThresholdMs,
+        _warmupStandardThresholdMs = warmupStandardThresholdMs,
+        _displayRefreshRate = _sanitizeRefreshRate(displayRefreshRate),
+        _onQualityChanged = onQualityChanged,
         _onWarmupComplete = onWarmupComplete,
         _onFrostChanged = onFrostChanged,
-        _currentQuality = maxQuality;
+        _hasActiveScrollEdgeBlurCallback = hasActiveScrollEdgeBlur,
+        _onScrollEdgeBlurChanged = onScrollEdgeBlurChanged,
+        _currentQuality = maxQuality,
+        _scrollEdgeBlurEnabled = maxQuality != GlassQuality.minimal;
+
+  static double _sanitizeRefreshRate(double hz) =>
+      hz.isFinite && hz > 0.0 ? hz : 60.0;
 
   // ── Configuration ──────────────────────────────────────────────────────────
 
@@ -140,9 +153,40 @@ class GlassQualityAdapter {
   final GlassQuality maxQuality;
 
   /// The target frame duration in milliseconds (e.g. 16 for 60 Hz, 8 for
-  /// ProMotion / 120 Hz). Thresholds for degradation and upgrade are derived
-  /// from this value.
-  final int targetFrameMs;
+  /// ProMotion / 120 Hz, 7 for 144 Hz). Thresholds for degradation and upgrade
+  /// are derived from this value.
+  int get targetFrameMs => _targetFrameMs;
+  int _targetFrameMs;
+
+  /// Active display refresh rate in Hz (defaults to `60.0`).
+  ///
+  /// Scales the frame-count windows ([skipInitialFrames], [warmupFrames],
+  /// [windowSize]) above 60 Hz so Phase 2 and Phase 3 maintain consistent
+  /// wall-clock sampling durations on 90 / 120 / 144 Hz displays instead of
+  /// tripping degradation 2×–2.4× faster during brief animation bursts.
+  double get displayRefreshRate => _displayRefreshRate;
+  double _displayRefreshRate;
+
+  /// Ratio of [displayRefreshRate] to the 60 Hz baseline (`1.0` at `<= 60 Hz`,
+  /// `2.0` at `120 Hz`, `2.4` at `144 Hz`, clamped to `1.0..4.0`).
+  double get _frameRateScale => displayRefreshRate <= 60.0
+      ? 1.0
+      : (displayRefreshRate / 60.0).clamp(1.0, 4.0);
+
+  /// Startup frames skipped before Phase 2 measurement, scaled for
+  /// [displayRefreshRate] to hold constant wall-clock duration.
+  int get effectiveSkipInitialFrames =>
+      (skipInitialFrames * _frameRateScale).round();
+
+  /// Warm-up frames collected during Phase 2, scaled for [displayRefreshRate]
+  /// to hold constant wall-clock duration.
+  int get effectiveWarmupFrames =>
+      (warmupFrames * _frameRateScale).round().clamp(1, 10000);
+
+  /// Rolling Phase 3 evaluation window size in frames, scaled for
+  /// [displayRefreshRate] to hold constant wall-clock duration (~2 s).
+  int get effectiveWindowSize =>
+      (windowSize * _frameRateScale).round().clamp(1, 10000);
 
   /// Whether the adapter may increase quality after sustained good performance.
   ///
@@ -180,7 +224,8 @@ class GlassQualityAdapter {
   /// Values ≥ this threshold (and ≤ [warmupStandardThresholdMs]) result in
   /// [GlassQuality.standard]; values above [warmupStandardThresholdMs] result
   /// in [GlassQuality.minimal].
-  final double warmupPremiumThresholdMs;
+  double get warmupPremiumThresholdMs => _warmupPremiumThresholdMs;
+  double _warmupPremiumThresholdMs;
 
   /// The P75 warmup threshold (ms) **at or below which** the device is
   /// classified as capable of [GlassQuality.standard] (when P75 ≥
@@ -194,7 +239,8 @@ class GlassQualityAdapter {
   /// genuinely incapable hardware (P75 > 28 ms). The production crashes
   /// (Mali GPU / Impeller) are shader-related (premium path) — standard
   /// quality does not trigger those code paths.
-  final double warmupStandardThresholdMs;
+  double get warmupStandardThresholdMs => _warmupStandardThresholdMs;
+  double _warmupStandardThresholdMs;
 
   // ── Session cache ──────────────────────────────────────────────────────────
 
@@ -209,13 +255,19 @@ class GlassQualityAdapter {
   /// cross-launch persistence should use [initialQuality] with a storage
   /// mechanism of their choice (e.g. `SharedPreferences`).
   static GlassQuality? _sessionSettledQuality;
+  static bool? _sessionSettledFrostEnabled;
+  static bool? _sessionSettledScrollEdgeBlurEnabled;
 
   /// Clears the in-session quality cache.
   ///
   /// **For testing only.** Call between tests to prevent cache leakage across
   /// test cases.
   @visibleForTesting
-  static void clearSessionCache() => _sessionSettledQuality = null;
+  static void clearSessionCache() {
+    _sessionSettledQuality = null;
+    _sessionSettledFrostEnabled = null;
+    _sessionSettledScrollEdgeBlurEnabled = null;
+  }
 
   /// The currently cached quality for this session, or `null` if Phase 2 has
   /// not yet completed on any adapter instance.
@@ -224,6 +276,15 @@ class GlassQualityAdapter {
   /// the first rendered frame matches the adapter's starting point, avoiding a
   /// one-frame flash from [maxQuality] to the cached lower value.
   static GlassQuality? get sessionSettledQuality => _sessionSettledQuality;
+
+  /// The currently cached frost-enabled state for this session, or `null` if
+  /// not yet settled.
+  static bool? get sessionSettledFrostEnabled => _sessionSettledFrostEnabled;
+
+  /// The currently cached scroll-edge blur state for this session, or `null`
+  /// if not yet settled.
+  static bool? get sessionSettledScrollEdgeBlurEnabled =>
+      _sessionSettledScrollEdgeBlurEnabled;
 
   /// Whether the adapter is using a previously settled quality (either from
   /// [initialQuality] or [_sessionSettledQuality]) and has skipped Phase 2.
@@ -236,16 +297,14 @@ class GlassQualityAdapter {
   /// data. This lets shader compilation, first-route transitions, and provider
   /// initialisation settle so they don't pollute the warmup benchmark.
   ///
-  /// Raised to 90 (≈ 1.5 s at 60 Hz) to give Android GPU clock-scaling and
-  /// shader-cache warm-up enough time to settle before benchmarking starts.
-  /// Community data (P75 ≈ 17–18 ms on capable mid-range Android devices)
-  /// showed that the original 60-frame skip was not long enough to clear
-  /// shader-compile inflation on the Android/Vulkan/Impeller path.
-  static int skipInitialFrames = 90;
+  /// Default: 30 (≈ 0.5 s at 60 Hz, 0.25 s at 120 Hz). Together with
+  /// [warmupFrames] (60), Phase 2 finishes in ~90 frames (~1.5 s at 60 Hz)
+  /// instead of holding struggling devices at full premium for 4.5 s.
+  static int skipInitialFrames = 30;
 
   /// Frames to collect in Phase 2 (warm-up) before making the initial quality
-  /// decision. Default: 180 ≈ 3 seconds at 60 Hz.
-  static int warmupFrames = 180;
+  /// decision. Default: 60 ≈ 1 second at 60 Hz.
+  static int warmupFrames = 60;
 
   /// Size of the rolling window used in Phase 3 for P95 calculation.
   /// Default: 120 ≈ 2 seconds at 60 Hz.
@@ -258,6 +317,65 @@ class GlassQualityAdapter {
   /// Number of consecutive under-budget windows that trigger a quality
   /// step-up (only when [allowStepUp] is `true`). Default: 10.
   static int upgradeWindowCount = 10;
+
+  // Raster time measures the glass only while nothing else competes for the
+  // device. Heavy app work — e.g. an on-device model loading or running on
+  // every big core — starves the raster thread, and frames measured then can
+  // demote a capable device. While any hold is open, every adapter drops the
+  // frames it is handed, in warm-up and at runtime alike; after the last hold
+  // closes it drops [settleFramesAfterHold] more, which covers the timings
+  // batch still on its way (the engine reports timings about once a second)
+  // and the tail of the work.
+
+  static int _holds = 0;
+  static int _settle = 0;
+
+  /// Frames dropped after the last hold is released. Default: 120 (about one
+  /// second at 120 Hz).
+  static int settleFramesAfterHold = 120;
+
+  /// Whether at least one [holdMeasurement] hold is open.
+  static bool get measurementHeld => _holds > 0;
+
+  /// Suspends frame measurement, for every adapter, until the returned hold
+  /// (and every other open hold) is released.
+  ///
+  /// Use it around heavy work of your own that competes with the glass for the
+  /// GPU/CPU, so the slowdown is not mistaken for a device that cannot render
+  /// the glass:
+  ///
+  /// ```dart
+  /// final hold = GlassAdaptiveScope.holdMeasurement();
+  /// try {
+  ///   await heavyWork();
+  /// } finally {
+  ///   hold.release();
+  /// }
+  /// ```
+  ///
+  /// Frames reported while a hold is open count toward neither the warm-up
+  /// benchmark nor runtime degradation. After the last hold is released,
+  /// [settleFramesAfterHold] further frames are dropped before measuring
+  /// resumes. Holds nest, and are safe to open when no adapter exists.
+  static GlassMeasurementHold holdMeasurement() {
+    _holds++;
+    return GlassMeasurementHold._();
+  }
+
+  static void _release() {
+    if (_holds == 0) return;
+    _holds--;
+    if (_holds == 0) {
+      _settle = settleFramesAfterHold > 0 ? settleFramesAfterHold : 0;
+    }
+  }
+
+  /// Clears every hold. For tests only.
+  @visibleForTesting
+  static void resetMeasurementHoldsForTesting() {
+    _holds = 0;
+    _settle = 0;
+  }
 
   /// Minimum time between consecutive quality changes.
   static Duration cooldownDuration = const Duration(seconds: 8);
@@ -351,6 +469,19 @@ class GlassQualityAdapter {
   bool _frostEnabled = true;
   final void Function(bool frostEnabled)? _onFrostChanged;
 
+  /// Whether `GlassScrollEdgeStyle.blur` overlays may render `ProgressiveBlur`.
+  ///
+  /// Shed before frost or glass quality tiers whenever at least one blur
+  /// overlay is active in the enclosing scope, and always `false` at
+  /// [GlassQuality.minimal].
+  bool get scrollEdgeBlurEnabled => _scrollEdgeBlurEnabled;
+  bool _scrollEdgeBlurEnabled;
+  final bool Function()? _hasActiveScrollEdgeBlurCallback;
+  final void Function(bool scrollEdgeBlurEnabled)? _onScrollEdgeBlurChanged;
+
+  bool get _hasActiveScrollEdgeBlur =>
+      _hasActiveScrollEdgeBlurCallback?.call() ?? false;
+
   /// The current internal phase (probe → warmup → runtime).
   AdaptivePhase get phase => _phase;
 
@@ -380,7 +511,11 @@ class GlassQualityAdapter {
         // Respect minQuality even when the static probe forces a low quality.
         // e.g. minQuality: GlassQuality.standard prevents fallback to minimal
         // on devices where isShaderFilterSupported is a false negative.
-        _applyQuality(_floorQuality(forced, minQuality));
+        final effective = _floorQuality(forced, minQuality);
+        if (effective == GlassQuality.minimal) {
+          _scrollEdgeBlurEnabled = false;
+        }
+        _applyQuality(effective);
         // No frame callback needed — static probe gives us a definitive answer.
         return;
       }
@@ -395,6 +530,20 @@ class GlassQualityAdapter {
       // Keep it within [minQuality, maxQuality] in case the config changed.
       final clamped =
           _floorQuality(_capQuality(maxQuality, cached), minQuality);
+      if (frostStep &&
+          initialQuality == null &&
+          clamped == GlassQuality.premium &&
+          _sessionSettledFrostEnabled != null) {
+        _frostEnabled = _sessionSettledFrostEnabled!;
+      }
+      if (clamped == GlassQuality.minimal) {
+        _scrollEdgeBlurEnabled = false;
+      } else if (initialQuality == null &&
+          _sessionSettledScrollEdgeBlurEnabled != null) {
+        _scrollEdgeBlurEnabled = _sessionSettledScrollEdgeBlurEnabled!;
+      } else {
+        _scrollEdgeBlurEnabled = true;
+      }
       _lastChangeReason = GlassQualityChangeReason.restoredFromCache;
       _lastP75Ms = null;
       _lastP95Ms = null;
@@ -420,6 +569,43 @@ class GlassQualityAdapter {
     if (!_running) return;
     _running = false;
     SchedulerBinding.instance.removeTimingsCallback(_onFrameTimings);
+  }
+
+  /// Updates the active display refresh rate and derived timing thresholds in
+  /// place without resetting [currentQuality], [frostEnabled], [phase], or the
+  /// cooldown timer.
+  ///
+  /// Clears the partial Phase 3 rolling window so the next evaluation spans
+  /// [effectiveWindowSize] frames at the new refresh rate. Only resets the
+  /// consecutive over/under-budget window counters when [targetFrameMs] itself
+  /// changes, preserving step-up recovery progress across refresh-rate
+  /// switches that keep the same frame budget.
+  void updateDisplayRefreshRate({
+    required double displayRefreshRate,
+    required int targetFrameMs,
+    required double warmupPremiumThresholdMs,
+    required double warmupStandardThresholdMs,
+  }) {
+    final sanitizedHz = _sanitizeRefreshRate(displayRefreshRate);
+    if (sanitizedHz == _displayRefreshRate &&
+        targetFrameMs == _targetFrameMs &&
+        warmupPremiumThresholdMs == _warmupPremiumThresholdMs &&
+        warmupStandardThresholdMs == _warmupStandardThresholdMs) {
+      return;
+    }
+    final budgetChanged = targetFrameMs != _targetFrameMs;
+    _displayRefreshRate = sanitizedHz;
+    _targetFrameMs = targetFrameMs;
+    _warmupPremiumThresholdMs = warmupPremiumThresholdMs;
+    _warmupStandardThresholdMs = warmupStandardThresholdMs;
+
+    _window.clear();
+    _sortBuffer = [];
+    _windowFrameCount = 0;
+    if (budgetChanged) {
+      _overBudgetWindowCount = 0;
+      _underBudgetWindowCount = 0;
+    }
   }
 
   /// Resets the adapter to Phase 2 and clears all accumulated data.
@@ -471,14 +657,7 @@ class GlassQualityAdapter {
     if (_phase == AdaptivePhase.probe) {
       _phase = AdaptivePhase.warmup;
     }
-    for (final timing in timings) {
-      final rasterUs = timing.rasterDuration.inMicroseconds;
-      if (_phase == AdaptivePhase.warmup) {
-        _processWarmupFrame(rasterUs);
-      } else if (_phase == AdaptivePhase.runtime) {
-        _processRuntimeFrame(rasterUs);
-      }
-    }
+    _take(timings);
   }
 
   // ── Phase 1 — static probe ─────────────────────────────────────────────────
@@ -509,17 +688,18 @@ class GlassQualityAdapter {
   // ── Phase 2 — warm-up ──────────────────────────────────────────────────────
 
   void _processWarmupFrame(int rasterUs) {
-    // Drop the first `skipInitialFrames` frames so that shader compilation,
-    // first-route animation and provider/localisation initialisation noise does
-    // not pollute the warmup benchmark on otherwise capable devices.
-    if (_skippedWarmupFrames < skipInitialFrames) {
+    // Drop the first `effectiveSkipInitialFrames` frames so that shader
+    // compilation, first-route animation and provider/localisation
+    // initialisation noise does not pollute the warmup benchmark on otherwise
+    // capable devices.
+    if (_skippedWarmupFrames < effectiveSkipInitialFrames) {
       _skippedWarmupFrames++;
       return;
     }
 
     _warmupDurations.add(rasterUs);
 
-    if (_warmupDurations.length < warmupFrames) return;
+    if (_warmupDurations.length < effectiveWarmupFrames) return;
 
     // Warm-up complete — compute P75 and decide initial quality.
     final p75 = _percentile(_warmupDurations, 75);
@@ -542,12 +722,41 @@ class GlassQualityAdapter {
     //
     // Phase 3 runtime hysteresis will still step down quickly (2 windows,
     // ~4 s) if the device cannot actually sustain premium after warmup.
+    bool dropScrollEdgeBlurInWarmup = false;
+    bool dropFrostInWarmup = false;
+    bool restoreScrollEdgeBlurInWarmup = false;
     if (p75Ms < warmupPremiumThresholdMs) {
       decided = _capQuality(maxQuality, maxQuality); // stay at ceiling
+      if (allowStepUp &&
+          !_scrollEdgeBlurEnabled &&
+          (!frostStep || _frostEnabled) &&
+          decided != GlassQuality.minimal) {
+        restoreScrollEdgeBlurInWarmup = true;
+      }
     } else if (p75Ms <= warmupStandardThresholdMs) {
-      decided = _capQuality(maxQuality, GlassQuality.standard);
+      if (_scrollEdgeBlurEnabled && _hasActiveScrollEdgeBlur) {
+        // Shed peripheral scroll-edge ProgressiveBlur first before giving up
+        // frost or stepping down glass quality. Phase 3 will still step down
+        // if frames remain over budget without scroll-edge blur.
+        decided = _currentQuality;
+        dropScrollEdgeBlurInWarmup = true;
+      } else if (frostStep &&
+          maxQuality == GlassQuality.premium &&
+          _currentQuality == GlassQuality.premium &&
+          _frostEnabled) {
+        // With frostStep enabled, drop frost first before giving up premium
+        // lens/rim/highlight. Phase 3 will still step down to standard if
+        // frost-free premium remains over budget.
+        decided = GlassQuality.premium;
+        dropFrostInWarmup = true;
+      } else {
+        decided = _capQuality(maxQuality, GlassQuality.standard);
+      }
     } else {
       decided = _capQuality(maxQuality, GlassQuality.minimal);
+      if (_scrollEdgeBlurEnabled && _hasActiveScrollEdgeBlur) {
+        dropScrollEdgeBlurInWarmup = true;
+      }
     }
 
     // Apply the warm-up result while respecting [minQuality] and [allowStepUp].
@@ -560,14 +769,35 @@ class GlassQualityAdapter {
             minQuality,
           );
 
-    // Write to session cache so remounts within this app process skip Phase 2.
-    _sessionSettledQuality = effective;
-
-    // Record diagnostic data before applying quality.
+    // Record diagnostic data before applying quality / sub-tier steps.
     _lastChangeReason = GlassQualityChangeReason.warmupComplete;
     _lastP75Ms = p75Ms;
     _lastP95Ms = null;
     _lastFramesMeasured = _warmupDurations.length;
+
+    final qualityWillChange = effective != _currentQuality;
+    if (effective == GlassQuality.minimal || dropScrollEdgeBlurInWarmup) {
+      if (qualityWillChange) {
+        _scrollEdgeBlurEnabled = false;
+      } else {
+        _setScrollEdgeBlurEnabled(false);
+      }
+    } else if (restoreScrollEdgeBlurInWarmup && effective == maxQuality) {
+      if (qualityWillChange) {
+        _scrollEdgeBlurEnabled = true;
+      } else {
+        _setScrollEdgeBlurEnabled(true);
+      }
+    }
+
+    if (dropFrostInWarmup && effective == GlassQuality.premium) {
+      _setFrostEnabled(false);
+    }
+
+    // Write to session cache so remounts within this app process skip Phase 2.
+    _sessionSettledQuality = effective;
+    _sessionSettledFrostEnabled = _frostEnabled;
+    _sessionSettledScrollEdgeBlurEnabled = _scrollEdgeBlurEnabled;
 
     _applyQuality(effective);
 
@@ -584,16 +814,17 @@ class GlassQualityAdapter {
   // ── Phase 3 — runtime hysteresis ──────────────────────────────────────────
 
   void _processRuntimeFrame(int rasterUs) {
+    final winSize = effectiveWindowSize;
     // Maintain rolling ring buffer.
     _window.addLast(rasterUs);
-    if (_window.length > windowSize) _window.removeFirst();
+    if (_window.length > winSize) _window.removeFirst();
     _windowFrameCount++;
 
-    // Only evaluate the window once every windowSize frames (non-overlapping
-    // windows). This ensures "3 consecutive windows" means 3 × windowSize
-    // frames of data, not 3 individual frames, preventing runaway degradation.
-    if (_window.length < windowSize) return;
-    if (_windowFrameCount % windowSize != 0) return;
+    // Only evaluate the window once every winSize frames (non-overlapping
+    // windows). This ensures "N consecutive windows" means N × ~2 s of data
+    // regardless of display refresh rate (60 / 90 / 120 / 144 Hz).
+    if (_window.length < winSize) return;
+    if (_windowFrameCount % winSize != 0) return;
 
     // Reuse pre-allocated sort buffer to avoid heap allocation on the
     // frame timing callback path (GC pressure → frame drops).
@@ -652,11 +883,20 @@ class GlassQualityAdapter {
 
   void _tryStepDown() {
     if (!_canChange()) return;
+    final winSize = effectiveWindowSize;
+    if (_scrollEdgeBlurEnabled && _hasActiveScrollEdgeBlur) {
+      _lastChangeReason = GlassQualityChangeReason.thermalDegradation;
+      _lastP75Ms = null;
+      _lastP95Ms = _lastComputedP95Ms;
+      _lastFramesMeasured = winSize;
+      _setScrollEdgeBlurEnabled(false);
+      return;
+    }
     if (frostStep && _currentQuality == GlassQuality.premium && _frostEnabled) {
       _lastChangeReason = GlassQualityChangeReason.thermalDegradation;
       _lastP75Ms = null;
       _lastP95Ms = _lastComputedP95Ms;
-      _lastFramesMeasured = windowSize;
+      _lastFramesMeasured = winSize;
       _setFrostEnabled(false);
       return;
     }
@@ -665,38 +905,67 @@ class GlassQualityAdapter {
     _lastChangeReason = GlassQualityChangeReason.thermalDegradation;
     _lastP75Ms = null;
     _lastP95Ms = _lastComputedP95Ms;
-    _lastFramesMeasured = windowSize;
+    _lastFramesMeasured = winSize;
+    if (next == GlassQuality.minimal && _scrollEdgeBlurEnabled) {
+      _scrollEdgeBlurEnabled = false;
+      _sessionSettledScrollEdgeBlurEnabled = false;
+    }
     _applyQuality(next);
   }
 
   void _tryStepUp() {
     if (!_canChange()) return;
+    final winSize = effectiveWindowSize;
     if (frostStep &&
         _currentQuality == GlassQuality.premium &&
         !_frostEnabled) {
       _lastChangeReason = GlassQualityChangeReason.thermalRecovery;
       _lastP75Ms = null;
       _lastP95Ms = _lastComputedP95Ms;
-      _lastFramesMeasured = windowSize;
+      _lastFramesMeasured = winSize;
       _setFrostEnabled(true);
       return;
     }
     final next = _stepUp(_currentQuality);
-    if (next == _currentQuality) return; // already at maxQuality
-    _lastChangeReason = GlassQualityChangeReason.thermalRecovery;
-    _lastP75Ms = null;
-    _lastP95Ms = _lastComputedP95Ms;
-    _lastFramesMeasured = windowSize;
-    // Back to premium without the frost first; it returns one step later.
-    if (frostStep && next == GlassQuality.premium) _frostEnabled = false;
-    _applyQuality(next);
+    if (next != _currentQuality) {
+      _lastChangeReason = GlassQualityChangeReason.thermalRecovery;
+      _lastP75Ms = null;
+      _lastP95Ms = _lastComputedP95Ms;
+      _lastFramesMeasured = winSize;
+      // Back to premium without the frost first; it returns one step later.
+      if (frostStep && next == GlassQuality.premium) {
+        _frostEnabled = false;
+        _sessionSettledFrostEnabled = false;
+      }
+      _applyQuality(next);
+      return;
+    }
+    // Quality (and frost, if frostStep is enabled) is already at maxQuality.
+    // Re-enable scroll-edge blur as the final recovery step so core glass
+    // recovers before peripheral ProgressiveBlur returns.
+    if (!_scrollEdgeBlurEnabled && _currentQuality != GlassQuality.minimal) {
+      _lastChangeReason = GlassQualityChangeReason.thermalRecovery;
+      _lastP75Ms = null;
+      _lastP95Ms = _lastComputedP95Ms;
+      _lastFramesMeasured = winSize;
+      _setScrollEdgeBlurEnabled(true);
+    }
   }
 
   void _setFrostEnabled(bool enabled) {
     if (_frostEnabled == enabled) return;
     _frostEnabled = enabled;
+    _sessionSettledFrostEnabled = enabled;
     _lastChangeAt = DateTime.now();
     _onFrostChanged?.call(enabled);
+  }
+
+  void _setScrollEdgeBlurEnabled(bool enabled) {
+    if (_scrollEdgeBlurEnabled == enabled) return;
+    _scrollEdgeBlurEnabled = enabled;
+    _sessionSettledScrollEdgeBlurEnabled = enabled;
+    _lastChangeAt = DateTime.now();
+    _onScrollEdgeBlurChanged?.call(enabled);
   }
 
   bool _canChange() {
@@ -708,8 +977,17 @@ class GlassQualityAdapter {
 
   void _onFrameTimings(List<FrameTiming> timings) {
     if (!_running) return;
+    _take(timings);
+  }
 
-    for (final timing in timings) {
+  void _take(List<FrameTiming> timings) {
+    // Frames under a hold, or just after it, measure the other work, not the
+    // glass.
+    if (_holds > 0) return;
+    final skip = _settle < timings.length ? _settle : timings.length;
+    _settle -= skip;
+
+    for (final timing in timings.skip(skip)) {
       final rasterUs = timing.rasterDuration.inMicroseconds;
       if (_phase == AdaptivePhase.warmup) {
         _processWarmupFrame(rasterUs);
@@ -867,4 +1145,20 @@ class GlassQualityAdapter {
   /// Visible for testing only: finds k-th smallest element using Quickselect.
   @visibleForTesting
   static int quickSelectForTesting(List<int> a, int k) => _quickSelect(a, k);
+}
+
+/// An open [GlassQualityAdapter.holdMeasurement] (also available as
+/// `GlassAdaptiveScope.holdMeasurement`). Call [release] when the heavy work
+/// ends.
+class GlassMeasurementHold {
+  GlassMeasurementHold._();
+
+  bool _released = false;
+
+  /// Closes this hold. Releasing more than once has no further effect.
+  void release() {
+    if (_released) return;
+    _released = true;
+    GlassQualityAdapter._release();
+  }
 }

@@ -48,7 +48,7 @@ dependencies:
   crypto: ^3.0.7
   pointycastle: ^4.0.0
   dynamic_color: ^1.8.1
-  liquid_glass_widgets: ^1.13.0
+  liquid_glass_widgets: ^1.33.0
   quickjs_engine: ^0.1.6
   flutter_displaymode: ^0.7.0
   connectivity_plus: ^7.3.2

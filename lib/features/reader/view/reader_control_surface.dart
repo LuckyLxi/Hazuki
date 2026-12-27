@@ -58,7 +58,7 @@ class ReaderControlSurface extends StatelessWidget {
       useOwnLayer: true,
       quality: HazukiLiquidGlass.navigationQuality,
       shape: LiquidRoundedSuperellipse(borderRadius: borderRadius),
-      settings: HazukiLiquidGlass.readerSettings(context),
+      settings: HazukiLiquidGlass.controlSettings(context),
       clipBehavior: Clip.antiAlias,
       child: IconTheme.merge(
         data: IconThemeData(

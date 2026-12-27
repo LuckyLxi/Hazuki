@@ -78,14 +78,19 @@
 // ```
 // ---------------------------------------------------------------------------
 
+import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../src/renderer/glass_frost_budget.dart';
+import '../../src/renderer/glass_scroll_edge_budget.dart';
 import '../../types/glass_quality.dart';
 import '../../types/glass_quality_change_reason.dart';
 import '../../utils/glass_quality_adapter.dart';
+
+export '../../utils/glass_quality_adapter.dart' show GlassMeasurementHold;
 
 // ---------------------------------------------------------------------------
 // GlassAdaptiveScopeData — immutable data carried by the InheritedWidget
@@ -101,12 +106,29 @@ class GlassAdaptiveScopeData {
     required this.effectiveQuality,
     required this.phase,
     this.frostEnabled = true,
-  });
+    this.minimalOpacity,
+  }) : assert(
+          minimalOpacity == null ||
+              (minimalOpacity >= 0.0 && minimalOpacity <= 1.0),
+          'minimalOpacity must be between 0.0 and 1.0.',
+        );
 
   /// Whether premium glass may draw its frost; `false` while the scope has
   /// stepped down to premium without frost (see
   /// [GlassAdaptiveScope.frostStep]).
   final bool frostEnabled;
+
+  /// Optional minimum frosted tint opacity (`0.0`–`1.0`) enforced when a
+  /// non-clear surface renders at [GlassQuality.minimal].
+  ///
+  /// When non-null, `_FrostedFallback` lifts any non-[GlassBodyMode.clear]
+  /// surface whose resolved `glassColor` alpha is below this floor (including
+  /// widgets with explicit `settings:`), blending against a brightness-matched
+  /// neutral base (`#1C1C1E` dark / `#F8F8F8` light) so dark-mode text never
+  /// white-washes. When null, non-overlay surfaces keep their existing
+  /// translucent default while text-bearing overlays apply a semantic
+  /// legibility floor automatically.
+  final double? minimalOpacity;
 
   /// The current quality ceiling enforced by the scope.
   ///
@@ -153,14 +175,17 @@ class GlassAdaptiveScopeData {
           runtimeType == other.runtimeType &&
           effectiveQuality == other.effectiveQuality &&
           phase == other.phase &&
-          frostEnabled == other.frostEnabled;
+          frostEnabled == other.frostEnabled &&
+          minimalOpacity == other.minimalOpacity;
 
   @override
-  int get hashCode => Object.hash(effectiveQuality, phase, frostEnabled);
+  int get hashCode =>
+      Object.hash(effectiveQuality, phase, frostEnabled, minimalOpacity);
 
   @override
   String toString() => 'GlassAdaptiveScopeData(quality: $effectiveQuality, '
-      'phase: $phase, frostEnabled: $frostEnabled)';
+      'phase: $phase, frostEnabled: $frostEnabled'
+      '${minimalOpacity != null ? ', minimalOpacity: $minimalOpacity' : ''})';
 }
 
 // ---------------------------------------------------------------------------
@@ -277,14 +302,30 @@ class GlassAdaptiveScopeConfig {
     this.maxQuality = GlassQuality.premium,
     this.initialQuality,
     this.targetFrameMs = 16,
+    this.adaptToDisplayRefreshRate = false,
     this.allowStepUp = true,
     this.warmupPremiumThresholdMs = 20.0,
     this.warmupStandardThresholdMs = 28.0,
     this.frostStep = false,
+    this.minimalOpacity,
     this.onQualityChanged,
     this.onDiagnostic,
     this.debugLogDiagnostics = false,
-  });
+  }) : assert(
+          minimalOpacity == null ||
+              (minimalOpacity >= 0.0 && minimalOpacity <= 1.0),
+          'minimalOpacity must be between 0.0 and 1.0.',
+        );
+
+  /// Optional minimum frosted tint opacity (`0.0`–`1.0`) enforced when a
+  /// non-clear surface degrades to [GlassQuality.minimal].
+  ///
+  /// Applies across all non-[GlassBodyMode.clear] surfaces in the scope
+  /// (including widgets with explicit per-widget `settings:`), using a
+  /// brightness-matched dark/light neutral base so dark-mode surfaces stay
+  /// dark and readable. Defaults to `null` (text-bearing overlays still apply
+  /// an automatic legibility floor at [GlassQuality.minimal]).
+  final double? minimalOpacity;
 
   /// Whether premium steps through premium without frost on its way to and
   /// from standard. Defaults to `false`.
@@ -305,19 +346,41 @@ class GlassAdaptiveScopeConfig {
   /// Defaults to [GlassQuality.premium].
   final GlassQuality maxQuality;
 
-  /// The quality to display before the warm-up benchmark completes.
-  /// When null (the default), the scope determines the best safe quality
-  /// (maxQuality on Apple, standard on Android).
+  /// The quality tier to start at, skipping Phase 2 (the warm-up benchmark)
+  /// and jumping directly to Phase 3 (runtime hysteresis).
   ///
-  /// **Warning for Android**: Forcing this to [GlassQuality.premium] bypasses
-  /// the conservative seeding. While `LiquidGlassWidgets.initialize()` protects
-  /// against ANRs by pre-compiling the shaders, if you disable warm-up
-  /// (`warmUpMode: GlassWarmUpMode.never`), forcing premium on
-  /// frame 1 may cause a severe stutter or ANR on GLES-only Android devices.
+  /// When `null` (the default), the scope starts at [maxQuality] (or the
+  /// in-session cached verdict if a previous scope settled) and runs Phase 2
+  /// warm-up.
+  ///
+  /// When restoring a persisted verdict across cold starts, pair it with a
+  /// timestamp / app-version expiry (passing `null` once stale) so a single
+  /// disturbed launch does not stay locked forever. See
+  /// [GlassAdaptiveScope.initialQuality] for details.
   final GlassQuality? initialQuality;
 
   /// The raster frame duration target in milliseconds. Defaults to `16` (60 fps).
+  ///
+  /// When [adaptToDisplayRefreshRate] is `true` and this parameter is left at
+  /// its `16` ms default, the effective budget automatically scales to the
+  /// active display's refresh rate (e.g. `8` ms at 120 Hz, `7` ms at 144 Hz).
   final int targetFrameMs;
+
+  /// Whether to tighten [targetFrameMs] and Phase 2 warm-up thresholds to
+  /// match the active display's refresh rate (`View.display.refreshRate`, e.g.
+  /// `11 ms` at 90 Hz, `8 ms` at 120 Hz, `7 ms` at 144 Hz).
+  ///
+  /// Defaults to `false` so existing apps on 120 / 144 Hz devices do not
+  /// experience unexpected quality downgrades when sustaining smooth 60–100 fps
+  /// frames. Regardless of this flag, Phase 2 and Phase 3 frame-window counts
+  /// always scale with the display refresh rate to preserve constant wall-clock
+  /// sampling durations (~2 s per window).
+  ///
+  /// Set to `true` (ideally paired with `frostStep: true`) to enforce native
+  /// 120 / 144 Hz frame budgets automatically, deriving default warm-up
+  /// thresholds with additive GPU clock-ramp headroom (`target + 4 ms` for
+  /// premium, `target + 12 ms` for standard).
+  final bool adaptToDisplayRefreshRate;
 
   /// Whether the scope may increase quality after sustained good performance.
   /// Defaults to `true`.
@@ -376,10 +439,12 @@ class GlassAdaptiveScopeConfig {
           maxQuality == other.maxQuality &&
           initialQuality == other.initialQuality &&
           targetFrameMs == other.targetFrameMs &&
+          adaptToDisplayRefreshRate == other.adaptToDisplayRefreshRate &&
           allowStepUp == other.allowStepUp &&
           warmupPremiumThresholdMs == other.warmupPremiumThresholdMs &&
           warmupStandardThresholdMs == other.warmupStandardThresholdMs &&
           frostStep == other.frostStep &&
+          minimalOpacity == other.minimalOpacity &&
           debugLogDiagnostics == other.debugLogDiagnostics;
 
   @override
@@ -388,10 +453,12 @@ class GlassAdaptiveScopeConfig {
         maxQuality,
         initialQuality,
         targetFrameMs,
+        adaptToDisplayRefreshRate,
         allowStepUp,
         warmupPremiumThresholdMs,
         warmupStandardThresholdMs,
         frostStep,
+        minimalOpacity,
         debugLogDiagnostics,
       );
 }
@@ -437,15 +504,27 @@ class GlassAdaptiveScope extends StatefulWidget {
     this.maxQuality = GlassQuality.premium,
     this.initialQuality,
     this.targetFrameMs = 16,
+    this.adaptToDisplayRefreshRate = false,
     this.allowStepUp = true,
     this.warmupPremiumThresholdMs = 20.0,
     this.warmupStandardThresholdMs = 28.0,
     this.frostStep = false,
+    this.minimalOpacity,
     this.onQualityChanged,
     this.onDiagnostic,
     this.debugLogDiagnostics = false,
     super.key,
-  });
+  }) : assert(
+          minimalOpacity == null ||
+              (minimalOpacity >= 0.0 && minimalOpacity <= 1.0),
+          'minimalOpacity must be between 0.0 and 1.0.',
+        );
+
+  /// Optional minimum frosted tint opacity (`0.0`–`1.0`) enforced when a
+  /// non-clear surface renders at [GlassQuality.minimal].
+  ///
+  /// See [GlassAdaptiveScopeConfig.minimalOpacity].
+  final double? minimalOpacity;
 
   /// Whether premium steps through premium without frost on its way to and
   /// from standard. Defaults to `false`.
@@ -460,6 +539,33 @@ class GlassAdaptiveScope extends StatefulWidget {
 
   /// The widget subtree that will have its glass quality automatically managed.
   final Widget child;
+
+  /// Suspends frame measurement for every [GlassAdaptiveScope] until the
+  /// returned hold is released.
+  ///
+  /// Wrap heavy work of your own that competes with the glass for the GPU/CPU,
+  /// so the slowdown is not mistaken for a device that cannot render the glass:
+  ///
+  /// ```dart
+  /// final hold = GlassAdaptiveScope.holdMeasurement();
+  /// try {
+  ///   await heavyWork();
+  /// } finally {
+  ///   hold.release();
+  /// }
+  /// ```
+  static GlassMeasurementHold holdMeasurement() =>
+      GlassQualityAdapter.holdMeasurement();
+
+  /// Whether at least one [holdMeasurement] hold is open.
+  static bool get measurementHeld => GlassQualityAdapter.measurementHeld;
+
+  /// Frames dropped after the last [holdMeasurement] hold is released.
+  /// Default: 120 (about one second at 120 Hz).
+  static int get settleFramesAfterHold =>
+      GlassQualityAdapter.settleFramesAfterHold;
+  static set settleFramesAfterHold(int value) =>
+      GlassQualityAdapter.settleFramesAfterHold = value;
 
   /// The lowest quality tier the scope will ever enforce.
   ///
@@ -481,23 +587,43 @@ class GlassAdaptiveScope extends StatefulWidget {
   /// using this quality as the starting point — eliminating the ~3-second
   /// warm-up jank window on repeat launches.
   ///
-  /// **Use this to restore a persisted quality across cold starts:**
+  /// **Use this to restore a persisted quality across cold starts** — pair it
+  /// with a TTL and app-version check, and persist from [onDiagnostic] while
+  /// skipping [GlassQualityChangeReason.restoredFromCache] (so cold-start
+  /// restores do not extend the TTL, and `warmupComplete` also records devices
+  /// that remain at `premium`). See `docs/ADAPTIVE_QUALITY.md` for a complete
+  /// example including app-version invalidation:
   ///
   /// ```dart
-  /// // In main.dart — persist settled quality to SharedPreferences:
+  /// // In main.dart — persist settled quality with expiry:
   /// final prefs = await SharedPreferences.getInstance();
   /// final saved = prefs.getString('glass_quality');
-  /// final initial = saved != null
-  ///     ? GlassQuality.values.byName(saved)
-  ///     : null; // null = run Phase 2 on first launch
+  /// final savedAt = prefs.getInt('glass_quality_saved_at');
+  /// final ageMs = savedAt == null
+  ///     ? null
+  ///     : DateTime.now().millisecondsSinceEpoch - savedAt;
+  /// final isFresh = saved != null &&
+  ///     ageMs != null &&
+  ///     ageMs >= 0 &&
+  ///     ageMs < const Duration(days: 7).inMilliseconds;
+  /// final initial = isFresh
+  ///     ? GlassQuality.values.asNameMap()[saved]
+  ///     : null; // null = run Phase 2 warm-up
   ///
   /// runApp(LiquidGlassWidgets.wrap(
-  ///   const MyApp(),
+  ///   child: const MyApp(),
   ///   adaptiveQuality: true,
   ///   adaptiveConfig: GlassAdaptiveScopeConfig(
   ///     initialQuality: initial,
   ///     allowStepUp: true,
-  ///     onQualityChanged: (_, to) => prefs.setString('glass_quality', to.name),
+  ///     onDiagnostic: (d) {
+  ///       if (d.reason == GlassQualityChangeReason.restoredFromCache) return;
+  ///       prefs.setString('glass_quality', d.to.name);
+  ///       prefs.setInt(
+  ///         'glass_quality_saved_at',
+  ///         DateTime.now().millisecondsSinceEpoch,
+  ///       );
+  ///     },
   ///   ),
   /// ));
   /// ```
@@ -523,9 +649,20 @@ class GlassAdaptiveScope extends StatefulWidget {
   ///   - Degrade when P95 > [targetFrameMs] × 1.5
   ///   - Upgrade when P95 < [targetFrameMs] × 0.6 (if [allowStepUp])
   ///
-  /// Set to `8` for 120 Hz ProMotion displays.
-  /// Defaults to `16` (60 fps budget).
+  /// Defaults to `16` (60 fps budget). When [adaptToDisplayRefreshRate] is
+  /// `true` and this parameter is left at `16`, the scope automatically derives
+  /// the per-frame budget from `View.display.refreshRate` (`11` ms at 90 Hz,
+  /// `8` ms at 120 Hz, `7` ms at 144 Hz). Pass an explicit value (e.g. `12`)
+  /// to override automatic target scaling.
   final int targetFrameMs;
+
+  /// Whether to tighten [targetFrameMs] and Phase 2 warm-up thresholds to
+  /// match the active display's refresh rate.
+  ///
+  /// Defaults to `false` (wall-clock sampling windows still scale automatically
+  /// on 90 / 120 / 144 Hz displays). See
+  /// [GlassAdaptiveScopeConfig.adaptToDisplayRefreshRate].
+  final bool adaptToDisplayRefreshRate;
 
   /// Whether the scope may increase quality to [maxQuality] after sustained
   /// good performance, such as after thermal recovery or a conservative warm-up
@@ -587,9 +724,31 @@ class GlassAdaptiveScope extends StatefulWidget {
 
 class _GlassAdaptiveScopeState extends State<GlassAdaptiveScope>
     with WidgetsBindingObserver {
+  static const int _kDefaultTargetFrameMs = 16;
+  static const double _kDefaultWarmupPremiumMs = 20.0;
+  static const double _kDefaultWarmupStandardMs = 28.0;
+  static const double _kWarmupPremiumHeadroomMs = 4.0;
+  static const double _kWarmupStandardHeadroomMs = 12.0;
+
   late GlassQualityAdapter _adapter;
   late GlassQuality _effectiveQuality;
+  AdaptivePhase _publishedPhase = AdaptivePhase.probe;
   bool _frostEnabled = true;
+  bool _scrollEdgeBlurEnabled = true;
+  final GlassScrollEdgeBlurTracker _scrollEdgeBlurTracker =
+      GlassScrollEdgeBlurTracker();
+  bool _adapterInitialized = false;
+  double _activeRefreshRate = 60.0;
+  ui.FlutterView? _view;
+
+  bool _seedScrollEdgeBlurEnabled(GlassQuality seededQuality) =>
+      seededQuality == GlassQuality.minimal
+          ? false
+          : (widget.initialQuality == null &&
+                  GlassQualityAdapter.sessionSettledQuality != null
+              ? (GlassQualityAdapter.sessionSettledScrollEdgeBlurEnabled ??
+                  true)
+              : true);
 
   @override
   void initState() {
@@ -605,12 +764,64 @@ class _GlassAdaptiveScopeState extends State<GlassAdaptiveScope>
     _effectiveQuality = widget.initialQuality ??
         GlassQualityAdapter.sessionSettledQuality ??
         widget.maxQuality;
-    _createAdapter();
+    _frostEnabled = widget.frostStep &&
+            widget.initialQuality == null &&
+            _effectiveQuality == GlassQuality.premium
+        ? (GlassQualityAdapter.sessionSettledFrostEnabled ?? true)
+        : true;
+    _scrollEdgeBlurEnabled = _seedScrollEdgeBlurEnabled(_effectiveQuality);
     WidgetsBinding.instance.addObserver(this);
-    _adapter.start();
   }
 
-  /// Returns the safe cold-start quality when no [GlassAdaptiveScope.initialQuality]
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _view = View.maybeOf(context);
+    final hz = _resolveDisplayRefreshRate();
+    if (!_adapterInitialized) {
+      _activeRefreshRate = hz;
+      _createAdapter(hz);
+      _adapterInitialized = true;
+      _adapter.start();
+      _publishedPhase = _adapter.phase;
+    } else if (hz != _activeRefreshRate) {
+      _updateAdapterForRefreshRate(hz);
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!mounted || !_adapterInitialized) {
+      return;
+    }
+    final hz = _resolveDisplayRefreshRate();
+    if (hz != _activeRefreshRate) {
+      _updateAdapterForRefreshRate(hz);
+    }
+  }
+
+  double _resolveDisplayRefreshRate() {
+    final hz =
+        (_view ?? WidgetsBinding.instance.platformDispatcher.implicitView)
+            ?.display
+            .refreshRate;
+    if (hz != null && hz.isFinite && hz > 0.0) {
+      return hz;
+    }
+    return 60.0;
+  }
+
+  void _updateAdapterForRefreshRate(double hz) {
+    _activeRefreshRate = hz;
+    final thresholds = _resolveRefreshRateThresholds(hz);
+    _adapter.updateDisplayRefreshRate(
+      displayRefreshRate: hz,
+      targetFrameMs: thresholds.targetFrameMs,
+      warmupPremiumThresholdMs: thresholds.warmupPremiumThresholdMs,
+      warmupStandardThresholdMs: thresholds.warmupStandardThresholdMs,
+    );
+  }
 
   @override
   void didUpdateWidget(GlassAdaptiveScope oldWidget) {
@@ -620,26 +831,42 @@ class _GlassAdaptiveScopeState extends State<GlassAdaptiveScope>
     if (oldWidget.minQuality != widget.minQuality ||
         oldWidget.maxQuality != widget.maxQuality ||
         oldWidget.targetFrameMs != widget.targetFrameMs ||
+        oldWidget.adaptToDisplayRefreshRate !=
+            widget.adaptToDisplayRefreshRate ||
         oldWidget.allowStepUp != widget.allowStepUp ||
         oldWidget.warmupPremiumThresholdMs != widget.warmupPremiumThresholdMs ||
         oldWidget.warmupStandardThresholdMs !=
             widget.warmupStandardThresholdMs ||
         oldWidget.frostStep != widget.frostStep) {
-      _adapter.stop();
+      if (_adapterInitialized) {
+        _adapter.stop();
+      }
       // Mirror the same seeding logic as initState to avoid a one-frame flash.
       _effectiveQuality = widget.initialQuality ??
           GlassQualityAdapter.sessionSettledQuality ??
           widget.maxQuality;
-      _frostEnabled = true;
-      _createAdapter();
+      _frostEnabled = widget.frostStep &&
+              oldWidget.frostStep == widget.frostStep &&
+              widget.initialQuality == null &&
+              _effectiveQuality == GlassQuality.premium
+          ? (GlassQualityAdapter.sessionSettledFrostEnabled ?? true)
+          : true;
+      _scrollEdgeBlurEnabled = _seedScrollEdgeBlurEnabled(_effectiveQuality);
+      _activeRefreshRate = _resolveDisplayRefreshRate();
+      _createAdapter(_activeRefreshRate);
+      _adapterInitialized = true;
       _adapter.start();
+      _publishedPhase = _adapter.phase;
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _adapter.stop();
+    if (_adapterInitialized) {
+      _adapter.stop();
+    }
+    _view = null;
     super.dispose();
   }
 
@@ -648,35 +875,96 @@ class _GlassAdaptiveScopeState extends State<GlassAdaptiveScope>
     // On resume, reset the benchmark so thermal recovery is detected.
     // The adapter re-runs Phase 2 from a clean slate while preserving the
     // current quality until the new benchmark completes.
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed && _adapterInitialized) {
       _adapter.reset();
     }
   }
 
-  void _createAdapter() {
+  ({
+    int targetFrameMs,
+    double warmupPremiumThresholdMs,
+    double warmupStandardThresholdMs,
+  }) _resolveRefreshRateThresholds(double refreshRateHz) {
+    final bool scaleBudgetForRefresh =
+        widget.adaptToDisplayRefreshRate && refreshRateHz > 60.0;
+    final int effectiveTargetFrameMs =
+        scaleBudgetForRefresh && widget.targetFrameMs == _kDefaultTargetFrameMs
+            ? (1000.0 / refreshRateHz).round().clamp(6, _kDefaultTargetFrameMs)
+            : widget.targetFrameMs;
+    // Cold-start GPU clock ramp-up and shader warm-up add a ~4–6 ms constant
+    // offset regardless of display refresh rate, so use additive headroom
+    // (+4 ms premium, +12 ms standard) rather than halving the margin.
+    final double effectiveWarmupPremiumMs = scaleBudgetForRefresh &&
+            widget.warmupPremiumThresholdMs == _kDefaultWarmupPremiumMs
+        ? effectiveTargetFrameMs + _kWarmupPremiumHeadroomMs
+        : widget.warmupPremiumThresholdMs;
+    final double effectiveWarmupStandardMs = scaleBudgetForRefresh &&
+            widget.warmupStandardThresholdMs == _kDefaultWarmupStandardMs
+        ? effectiveTargetFrameMs + _kWarmupStandardHeadroomMs
+        : widget.warmupStandardThresholdMs;
+    return (
+      targetFrameMs: effectiveTargetFrameMs,
+      warmupPremiumThresholdMs: effectiveWarmupPremiumMs,
+      warmupStandardThresholdMs: effectiveWarmupStandardMs,
+    );
+  }
+
+  void _createAdapter(double refreshRateHz) {
+    final thresholds = _resolveRefreshRateThresholds(refreshRateHz);
     _adapter = GlassQualityAdapter(
       minQuality: widget.minQuality,
       maxQuality: widget.maxQuality,
-      targetFrameMs: widget.targetFrameMs,
+      targetFrameMs: thresholds.targetFrameMs,
+      displayRefreshRate: refreshRateHz,
       allowStepUp: widget.allowStepUp,
       initialQuality: widget.initialQuality,
-      warmupPremiumThresholdMs: widget.warmupPremiumThresholdMs,
-      warmupStandardThresholdMs: widget.warmupStandardThresholdMs,
+      warmupPremiumThresholdMs: thresholds.warmupPremiumThresholdMs,
+      warmupStandardThresholdMs: thresholds.warmupStandardThresholdMs,
       onQualityChanged: _onQualityChanged,
       onWarmupComplete: _onWarmupComplete,
       frostStep: widget.frostStep,
       onFrostChanged: _onFrostChanged,
+      hasActiveScrollEdgeBlur: () => _scrollEdgeBlurTracker.hasActiveBlur,
+      onScrollEdgeBlurChanged: _onScrollEdgeBlurChanged,
     );
   }
 
+  void _onScrollEdgeBlurChanged(bool enabled) {
+    final adapter = _adapter;
+    final p75 = adapter.lastP75Ms;
+    final p95 = adapter.lastP95Ms;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(adapter, _adapter)) return;
+      setState(() => _scrollEdgeBlurEnabled = enabled);
+      if (widget.debugLogDiagnostics && kDebugMode) {
+        final metric = p95 != null
+            ? 'P95 ${p95.toStringAsFixed(1)} ms'
+            : p75 != null
+                ? 'P75 ${p75.toStringAsFixed(1)} ms'
+                : '-';
+        debugPrint(
+          'GlassAdaptiveScope: scroll-edge blur ${enabled ? 'on' : 'off'} '
+          '($metric)',
+        );
+      }
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
   void _onFrostChanged(bool enabled) {
+    final adapter = _adapter;
+    final phase = adapter.phase;
+    final p95 = adapter.lastP95Ms;
     // Like _onQualityChanged: after the frame, not in the middle of it.
     SchedulerBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      setState(() => _frostEnabled = enabled);
+      if (!mounted || !identical(adapter, _adapter)) return;
+      setState(() {
+        _frostEnabled = enabled;
+        _publishedPhase = phase;
+      });
       if (widget.debugLogDiagnostics && kDebugMode) {
         debugPrint('GlassAdaptiveScope: frost ${enabled ? 'on' : 'off'} '
-            '(P95 ${_adapter.lastP95Ms?.toStringAsFixed(1) ?? '-'} ms)');
+            '(P95 ${p95?.toStringAsFixed(1) ?? '-'} ms)');
       }
     });
     // The callback above needs a frame; on a screen that just went idle
@@ -690,13 +978,14 @@ class _GlassAdaptiveScopeState extends State<GlassAdaptiveScope>
   /// [_onQualityChanged] never fires for them, so without this callback their
   /// P75 data would be completely invisible.
   void _onWarmupComplete(GlassQuality settled, double p75Ms, int frames) {
+    final adapter = _adapter;
     // Snapshot synchronously: did quality change as a result of warmup?
     // If yes, _onQualityChanged already fired for this event and will emit the
     // diagnostic — avoid double-firing.
     final noQualityChange = _effectiveQuality == settled;
 
     SchedulerBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || !identical(adapter, _adapter)) return;
       // Nothing to update in state here — _effectiveQuality is already correct.
       // Only emit diagnostic for the no-change path; the changed path was
       // already handled by _onQualityChanged.
@@ -713,23 +1002,35 @@ class _GlassAdaptiveScopeState extends State<GlassAdaptiveScope>
         if (widget.debugLogDiagnostics) _logDiagnostic(diagnostic);
       }
     });
+    // Ensure the post-frame callback drains even if the screen just went idle.
+    SchedulerBinding.instance.ensureVisualUpdate();
   }
 
   void _onQualityChanged(GlassQuality from, GlassQuality to) {
+    final adapter = _adapter;
     // Snapshot diagnostic fields from the adapter NOW (before the async gap)
     // since the adapter may process further frames in the meantime.
-    final reason = _adapter.lastChangeReason;
-    final p75 = _adapter.lastP75Ms;
-    final p95 = _adapter.lastP95Ms;
-    final frames = _adapter.lastFramesMeasured;
-    final phase = _adapter.phase;
+    final reason = adapter.lastChangeReason;
+    final p75 = adapter.lastP75Ms;
+    final p95 = adapter.lastP95Ms;
+    final frames = adapter.lastFramesMeasured;
+    final phase = adapter.phase;
+    // Also snapshot frostEnabled and scrollEdgeBlurEnabled so coupled tier
+    // transitions stay in sync with the scope in a single setState.
+    final frostEnabled = adapter.frostEnabled;
+    final scrollEdgeBlurEnabled = adapter.scrollEdgeBlurEnabled;
 
     // Defer setState to after the next frame draw to avoid causing the very
     // frame drop we are trying to fix. addPostFrameCallback is properly
     // drained in widget tests (unlike scheduleTask).
     SchedulerBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      setState(() => _effectiveQuality = to);
+      if (!mounted || !identical(adapter, _adapter)) return;
+      setState(() {
+        _effectiveQuality = to;
+        _publishedPhase = phase;
+        _frostEnabled = frostEnabled;
+        _scrollEdgeBlurEnabled = scrollEdgeBlurEnabled;
+      });
 
       // Legacy callback — unchanged signature for backward compatibility.
       widget.onQualityChanged?.call(from, to);
@@ -750,6 +1051,8 @@ class _GlassAdaptiveScopeState extends State<GlassAdaptiveScope>
         _logDiagnostic(diagnostic);
       }
     });
+    // Ensure the post-frame callback drains even if the screen just went idle.
+    SchedulerBinding.instance.ensureVisualUpdate();
   }
 
   /// Prints a structured diagnostic block. Always gated on [kDebugMode] —
@@ -791,12 +1094,18 @@ class _GlassAdaptiveScopeState extends State<GlassAdaptiveScope>
     return _InheritedAdaptiveQuality(
       data: GlassAdaptiveScopeData(
         effectiveQuality: _effectiveQuality,
-        phase: _adapter.phase,
+        phase: _publishedPhase,
         frostEnabled: _frostEnabled,
+        minimalOpacity: widget.minimalOpacity,
       ),
       child: GlassFrostBudget(
         frostEnabled: _frostEnabled,
-        child: widget.child,
+        child: GlassScrollEdgeBudget(
+          blurEnabled: _scrollEdgeBlurEnabled &&
+              _effectiveQuality != GlassQuality.minimal,
+          tracker: _scrollEdgeBlurTracker,
+          child: widget.child,
+        ),
       ),
     );
   }

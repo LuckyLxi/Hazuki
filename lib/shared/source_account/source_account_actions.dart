@@ -18,13 +18,16 @@ Future<void> showHomeSourceSwitchDialog(
   required SourceRuntimeGateway sourceService,
   Future<void> Function()? onSourceSwitched,
   FavoriteFoldersMorphOrigin? morphOrigin,
+  VoidCallback? onDialogOpening,
   VoidCallback? onDialogClosed,
 }) async {
   final registry = sourceService;
   final strings = l10n(context);
-  await registry.loadActiveSourcePreference();
-  if (!context.mounted) {
-    return;
+  // Bootstrap already loaded the active source. Don't reopen every plugin's
+  // preferences on the tap path when the drawer has a live selection.
+  if (registry.activeSourceKey == null) {
+    await registry.loadActiveSourcePreference();
+    if (!context.mounted) return;
   }
 
   var switching = false;
@@ -148,7 +151,11 @@ Future<void> showHomeSourceSwitchDialog(
     },
   );
   if (morphOrigin == null) {
-    await showHomeAnimatedDialog<void>(context, child: dialog);
+    await showHomeAnimatedDialog<void>(
+      context,
+      blurBackground: !HazukiLiquidGlass.isAvailable,
+      child: dialog,
+    );
     return;
   }
 
@@ -179,6 +186,8 @@ Future<void> showHomeSourceSwitchDialog(
   }
 
   final popped = Navigator.of(context, rootNavigator: true).push(route);
+  // Hand off visibility only after the route has been pushed.
+  onDialogOpening?.call();
   final animation = route.animation!;
   void handleStatus(AnimationStatus status) {
     if (status == AnimationStatus.dismissed) restoreButton();
@@ -244,20 +253,18 @@ class _HomeSourceSwitchDialog extends StatelessWidget {
     if (morph == null) return surface ?? child;
     return AnimatedBuilder(
       animation: morph.animation,
-      child: child,
-      builder: (context, child) => IgnorePointer(
-        ignoring: morph.animation.value < 1,
-        child: FavoriteFoldersButtonMorph(
-          origin: morph.origin,
-          animation: morph.animation,
-          surfaceColor: homeDialogBackgroundColor(context),
-          outlineColor: Colors.transparent,
-          borderRadius: borderRadius,
-          shadowBlurRadius: 22,
-          surface: surface,
-          child: child!,
-        ),
+      child: FavoriteFoldersButtonMorph(
+        origin: morph.origin,
+        animation: morph.animation,
+        surfaceColor: homeDialogBackgroundColor(context),
+        outlineColor: Colors.transparent,
+        borderRadius: borderRadius,
+        shadowBlurRadius: 22,
+        surface: surface,
+        child: RepaintBoundary(child: child),
       ),
+      builder: (context, child) =>
+          IgnorePointer(ignoring: morph.animation.value < 1, child: child),
     );
   }
 }

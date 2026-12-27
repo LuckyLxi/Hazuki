@@ -17,6 +17,9 @@
 // Both the tab bar and segmented control already share the right abstractions:
 // DraggableIndicatorPhysics, AnimatedGlassIndicator, and GlassSpring.
 
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/cupertino.dart';
 
 import '../../../constants/glass_defaults.dart';
@@ -24,11 +27,16 @@ import '../../renderer/liquid_glass_renderer.dart';
 import '../../types/glass_interaction_behavior.dart';
 import '../../../theme/glass_theme.dart';
 import '../../../types/glass_quality.dart';
+import '../../../types/glass_style.dart';
 import '../../../utils/draggable_indicator_physics.dart';
 import '../../../utils/glass_spring.dart';
+import '../../../utils/indicator_jelly.dart';
+import '../../../utils/indicator_lens.dart';
 import '../../../widgets/shared/animated_glass_indicator.dart';
 import '../../../widgets/surfaces/glass_tab_bar.dart' show GlassSegment;
+import '../../../widgets/surfaces/shared/tab_bar_types.dart' show JellyClipper;
 import '../../../widgets/shared/glass_focus_region.dart';
+import '../surfaces/lens_content_warp.dart';
 
 // =============================================================================
 // Widget
@@ -47,17 +55,23 @@ class SegmentedControlContent extends StatefulWidget {
     required this.unselectedTextStyle,
     required this.indicatorColor,
     required this.borderRadius,
+    this.activeSelectedColor,
+    this.selectedIconColor,
+    this.unselectedIconColor,
     this.indicatorBorderRadius,
     required this.quality,
     this.direction = Axis.horizontal,
     this.indicatorSettings,
     this.indicatorPinchStrength = 0.4,
+    this.indicatorJelly,
+    this.indicatorLens,
     this.indicatorExpansion =
         const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
     this.backgroundKey,
     this.interactionBehavior = GlassInteractionBehavior.full,
     this.glowColor,
     this.glowRadius = 1.5,
+    this.enabled = true,
     super.key,
   });
 
@@ -68,11 +82,36 @@ class SegmentedControlContent extends StatefulWidget {
   final ValueChanged<int> onSegmentSelected;
   final TextStyle? selectedTextStyle;
   final TextStyle? unselectedTextStyle;
+  final Color? activeSelectedColor;
+  final Color? selectedIconColor;
+  final Color? unselectedIconColor;
   final Color? indicatorColor;
   final LiquidGlassSettings? indicatorSettings;
 
   /// Maximum concave lens pinch strength. Forwarded to [AnimatedGlassIndicator].
   final double indicatorPinchStrength;
+
+  /// Physics of the native iOS jelly that stretches the indicator while it
+  /// travels and squishes it when it lands.
+  ///
+  /// Defaults to [IndicatorJellyPhysics.native], measured from UIKit. Change
+  /// single values with [IndicatorJellyPhysics.copyWith], or pass
+  /// [IndicatorJellyPhysics.disabled] for the classic velocity squash.
+  final IndicatorJellyPhysics? indicatorJelly;
+
+  /// Optics of the lifted native lens. Runs when [supportsNativeLens] holds
+  /// and [IndicatorLensOptics.enabled] is true.
+  final IndicatorLensOptics? indicatorLens;
+
+  /// Test override for [ui.ImageFilter.isShaderFilterSupported].
+  @visibleForTesting
+  static bool? debugNativeLensSupported;
+
+  /// Whether the two-layer native lens can run for [quality].
+  static bool supportsNativeLens({required GlassQuality quality}) {
+    if (quality != GlassQuality.premium) return false;
+    return debugNativeLensSupported ?? ui.ImageFilter.isShaderFilterSupported;
+  }
 
   /// Expansion padding applied to the pill during drag — mirrors [GlassTabBar.bottom].
   final EdgeInsetsGeometry indicatorExpansion;
@@ -84,6 +123,7 @@ class SegmentedControlContent extends StatefulWidget {
   final GlassInteractionBehavior interactionBehavior;
   final Color? glowColor;
   final double glowRadius;
+  final bool enabled;
 
   @override
   State<SegmentedControlContent> createState() =>
@@ -104,42 +144,7 @@ class SegmentedControlContentState extends State<SegmentedControlContent> {
   /// Current main-axis alignment of the indicator in the range [-1, 1].
   late double _mainAlign = _computeAlignmentForSegment(widget.selectedIndex);
 
-  late List<ValueNotifier<bool>> _focusNotifiers;
-  late List<ValueNotifier<bool>> _hoverNotifiers;
-
   // ── Lifecycle ─────────────────────────────────────────────────────────────
-
-  @override
-  void initState() {
-    super.initState();
-    _initNotifiers();
-  }
-
-  void _initNotifiers() {
-    _focusNotifiers = List.generate(
-      widget.segments.length,
-      (_) => ValueNotifier<bool>(false),
-    );
-    _hoverNotifiers = List.generate(
-      widget.segments.length,
-      (_) => ValueNotifier<bool>(false),
-    );
-  }
-
-  void _disposeNotifiers() {
-    for (final notifier in _focusNotifiers) {
-      notifier.dispose();
-    }
-    for (final notifier in _hoverNotifiers) {
-      notifier.dispose();
-    }
-  }
-
-  @override
-  void dispose() {
-    _disposeNotifiers();
-    super.dispose();
-  }
 
   @override
   void didUpdateWidget(covariant SegmentedControlContent oldWidget) {
@@ -150,9 +155,10 @@ class SegmentedControlContentState extends State<SegmentedControlContent> {
         _mainAlign = _computeAlignmentForSegment(widget.selectedIndex);
       });
     }
-    if (oldWidget.segments.length != widget.segments.length) {
-      _disposeNotifiers();
-      _initNotifiers();
+    if (oldWidget.enabled && !widget.enabled) {
+      _isDown = false;
+      _isDragging = false;
+      _mainAlign = _computeAlignmentForSegment(widget.selectedIndex);
     }
   }
 
@@ -179,10 +185,12 @@ class SegmentedControlContentState extends State<SegmentedControlContent> {
   // ── Gesture handlers ──────────────────────────────────────────────────────
 
   void _onDragDown(DragDownDetails details) {
+    if (!widget.enabled) return;
     setState(() => _isDown = true);
   }
 
   void _onDragUpdate(DragUpdateDetails details) {
+    if (!widget.enabled) return;
     final nextAlignment =
         _getAlignmentFromGlobalPosition(details.globalPosition);
     setState(() {
@@ -248,7 +256,7 @@ class SegmentedControlContentState extends State<SegmentedControlContent> {
   }
 
   void _onSegmentTap(int index) {
-    if (!widget.segments[index].enabled) return;
+    if (!widget.enabled || !widget.segments[index].enabled) return;
     if (index != widget.selectedIndex) {
       widget.onSegmentSelected(index);
     }
@@ -256,12 +264,35 @@ class SegmentedControlContentState extends State<SegmentedControlContent> {
 
   // ── Build ─────────────────────────────────────────────────────────────────
 
+  static const double _kMinLensBleed = 24.0;
+
+  static const _defaultDarkIndicatorColor =
+      Color(0x4DEBEBF5); // rgba(235, 235, 245, 0.30)
+  static const _defaultLightIndicatorShadow = [
+    BoxShadow(
+      color: Color(0x1F000000),
+      blurRadius: 4,
+      offset: Offset(0, 1),
+    ),
+  ];
+
   @override
   Widget build(BuildContext context) {
-    final indicatorColor = widget.indicatorColor ??
-        (GlassTheme.brightnessOf(context) == Brightness.light
-            ? CupertinoColors.black.withValues(alpha: 0.08)
-            : CupertinoColors.white.withValues(alpha: 0.2));
+    final isLight = GlassTheme.brightnessOf(context) == Brightness.light;
+    final themeStyle = GlassTheme.maybeOf(context)?.data.style;
+    final isNativeTheme =
+        themeStyle == GlassStyle.ios27 || themeStyle == GlassStyle.ios26;
+    final rawIndicatorColor = widget.indicatorColor ??
+        (isLight ? CupertinoColors.white : _defaultDarkIndicatorColor);
+    final indicatorColor =
+        CupertinoDynamicColor.resolve(rawIndicatorColor, context);
+    final restingShadows = (!isNativeTheme &&
+            isLight &&
+            widget.indicatorColor == null &&
+            !_isDragging &&
+            !_isDown)
+        ? _defaultLightIndicatorShadow
+        : null;
     final targetAlignment = _computeAlignmentForSegment(widget.selectedIndex);
 
     // Indicator is slightly less rounded than the container to account for
@@ -274,51 +305,156 @@ class SegmentedControlContentState extends State<SegmentedControlContent> {
             : (widget.borderRadius - 2.0)
                 .clamp(0.0, GlassDefaults.capsuleRadius));
 
-    final dynamicLabelColor =
-        CupertinoTheme.of(context).textTheme.textStyle.color ??
-            CupertinoColors.label;
+    final dynamicLabelColor = CupertinoDynamicColor.resolve(
+      CupertinoTheme.of(context).textTheme.textStyle.color ??
+          CupertinoColors.label,
+      context,
+    );
 
-    final selectedTextStyle = TextStyle(
+    final baseSelectedTextStyle = TextStyle(
       fontSize: 13,
       fontWeight: FontWeight.w600,
       color: dynamicLabelColor,
     ).merge(widget.selectedTextStyle);
+    final restingSelectedTextColor = CupertinoDynamicColor.resolve(
+      baseSelectedTextStyle.color ?? dynamicLabelColor,
+      context,
+    );
+    final selectedTextStyle =
+        baseSelectedTextStyle.copyWith(color: restingSelectedTextColor);
 
+    final defaultUnselectedColor = isNativeTheme
+        ? dynamicLabelColor
+        : dynamicLabelColor.withValues(alpha: 0.6);
     final unselectedTextStyle = TextStyle(
       fontSize: 13,
-      fontWeight: FontWeight.w500,
-      color: dynamicLabelColor.withValues(alpha: 0.6),
+      fontWeight: isNativeTheme ? FontWeight.w400 : FontWeight.w500,
+      color: defaultUnselectedColor,
     ).merge(widget.unselectedTextStyle);
+    final restingUnselectedTextColor = CupertinoDynamicColor.resolve(
+      unselectedTextStyle.color ?? defaultUnselectedColor,
+      context,
+    );
+
+    final restingSelectedIconColor = CupertinoDynamicColor.resolve(
+      widget.selectedIconColor ?? restingSelectedTextColor,
+      context,
+    );
+    final unselectedIconColor = CupertinoDynamicColor.resolve(
+      widget.unselectedIconColor ?? restingUnselectedTextColor,
+      context,
+    );
+
+    // Active-lens foreground contrast: as the solid resting pill dissolves into
+    // the clear refractive glass lens (thickness: 0.0 → 0.15), an opaque
+    // luminance-inverted pill (dark pill in Light Mode or light pill in Dark
+    // Mode) automatically interpolates the selected text/icon color to
+    // dynamicLabelColor unless overridden via activeSelectedColor.
+    final isIndicatorInverted = widget.indicatorColor != null &&
+        indicatorColor.a >= 0.5 &&
+        (isLight
+            ? indicatorColor.computeLuminance() < 0.5
+            : indicatorColor.computeLuminance() > 0.5);
+    final isTextColorInverted = isLight
+        ? restingSelectedTextColor.computeLuminance() > 0.5
+        : restingSelectedTextColor.computeLuminance() < 0.5;
+    final isIconColorInverted = isLight
+        ? restingSelectedIconColor.computeLuminance() > 0.5
+        : restingSelectedIconColor.computeLuminance() < 0.5;
+    final resolvedActiveSelectedColor = widget.activeSelectedColor != null
+        ? CupertinoDynamicColor.resolve(widget.activeSelectedColor!, context)
+        : null;
+    final lensSelectedTextColor = resolvedActiveSelectedColor ??
+        (isIndicatorInverted && isTextColorInverted
+            ? dynamicLabelColor
+            : restingSelectedTextColor);
+    final lensSelectedIconColor = resolvedActiveSelectedColor ??
+        (isIndicatorInverted && isIconColorInverted
+            ? dynamicLabelColor
+            : restingSelectedIconColor);
+    final needsLensColorShift =
+        lensSelectedTextColor != restingSelectedTextColor ||
+            lensSelectedIconColor != restingSelectedIconColor;
+
+    final configuredLens =
+        widget.indicatorLens ?? IndicatorLensOptics.segmentedControl;
+    final IndicatorLensOptics? nativeLens = configuredLens.enabled &&
+            SegmentedControlContent.supportsNativeLens(quality: widget.quality)
+        ? configuredLens
+        : null;
+
+    final Widget? unselectedVisuals = nativeLens != null
+        ? IgnorePointer(
+            child: ExcludeFocus(
+              child: ExcludeSemantics(
+                child: _buildVisualSegmentsFlex(
+                  style: unselectedTextStyle,
+                  iconColor: unselectedIconColor,
+                ),
+              ),
+            ),
+          )
+        : null;
+    final Widget? restingSelectedVisuals = nativeLens != null
+        ? _buildVisualSegmentsFlex(
+            style: selectedTextStyle,
+            iconColor: restingSelectedIconColor,
+          )
+        : null;
 
     return Listener(
+      behavior: HitTestBehavior.opaque,
       // Raw pointer events fire BEFORE gesture recognizers and never compete
       // in the gesture arena, so _isDown is always set on the very first event.
-      onPointerDown: (_) => setState(() => _isDown = true),
+      onPointerDown: widget.enabled
+          ? (_) {
+              if (mounted) setState(() => _isDown = true);
+            }
+          : null,
       // On finger/button lift, clear _isDown if not mid-drag.
-      onPointerUp: (_) {
-        if (!_isDragging) setState(() => _isDown = false);
-      },
-      onPointerCancel: (_) {
-        if (!_isDragging) setState(() => _isDown = false);
-      },
+      onPointerUp: widget.enabled
+          ? (_) {
+              if (mounted && !_isDragging) setState(() => _isDown = false);
+            }
+          : null,
+      onPointerCancel: widget.enabled
+          ? (_) {
+              if (mounted && !_isDragging) setState(() => _isDown = false);
+            }
+          : null,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         excludeFromSemantics: true,
         onHorizontalDragDown:
-            widget.direction == Axis.horizontal ? _onDragDown : null,
+            widget.enabled && widget.direction == Axis.horizontal
+                ? _onDragDown
+                : null,
         onHorizontalDragUpdate:
-            widget.direction == Axis.horizontal ? _onDragUpdate : null,
+            widget.enabled && widget.direction == Axis.horizontal
+                ? _onDragUpdate
+                : null,
         onHorizontalDragEnd:
-            widget.direction == Axis.horizontal ? _onDragEnd : null,
+            widget.enabled && widget.direction == Axis.horizontal
+                ? _onDragEnd
+                : null,
         onHorizontalDragCancel:
-            widget.direction == Axis.horizontal ? _onDragCancel : null,
-        onVerticalDragDown:
-            widget.direction == Axis.vertical ? _onDragDown : null,
+            widget.enabled && widget.direction == Axis.horizontal
+                ? _onDragCancel
+                : null,
+        onVerticalDragDown: widget.enabled && widget.direction == Axis.vertical
+            ? _onDragDown
+            : null,
         onVerticalDragUpdate:
-            widget.direction == Axis.vertical ? _onDragUpdate : null,
-        onVerticalDragEnd:
-            widget.direction == Axis.vertical ? _onDragEnd : null,
+            widget.enabled && widget.direction == Axis.vertical
+                ? _onDragUpdate
+                : null,
+        onVerticalDragEnd: widget.enabled && widget.direction == Axis.vertical
+            ? _onDragEnd
+            : null,
         onVerticalDragCancel:
-            widget.direction == Axis.vertical ? _onDragCancel : null,
+            widget.enabled && widget.direction == Axis.vertical
+                ? _onDragCancel
+                : null,
         child: VelocitySpringBuilder(
           value: _mainAlign,
           springWhenActive: GlassSpring.interactive(),
@@ -326,137 +462,338 @@ class SegmentedControlContentState extends State<SegmentedControlContent> {
             duration: const Duration(milliseconds: 350),
           ),
           active: _isDragging,
-          builder: (context, value, velocity, child) {
+          builder: (context, value, velocity, _) {
             final alignment = widget.direction == Axis.horizontal
                 ? AlignmentDirectional(value, 0)
                 : Alignment(0, value);
             final alignmentDelta = value - targetAlignment;
+            final isMoving = alignmentDelta.abs() > 0.05;
 
-            return SpringBuilder(
-              spring: GlassSpring.snappy(
-                duration: const Duration(milliseconds: 300),
-              ),
-              // Show glass bloom when: pressed, dragging, OR indicator is still
-              // settling toward its target. Threshold 0.05 matches
-              // tab_bar_internal.dart for consistent cross-component behaviour.
-              value: _isDown || alignmentDelta.abs() > 0.05 ? 1.0 : 0.0,
-              builder: (context, thickness, child) {
-                final isPremiumQuality = widget.quality == GlassQuality.premium;
-                return Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    // Pass 1 — solid background pill, always below labels.
-                    // For non-premium quality the glass effect is also included
-                    // here (single-pass, cheaper path).
-                    AnimatedGlassIndicator(
-                      velocity: velocity,
-                      itemCount: widget.segments.length,
-                      alignment: alignment,
-                      direction: widget.direction,
-                      thickness: thickness,
-                      quality: widget.quality,
-                      indicatorColor: indicatorColor,
-                      isBackgroundIndicator: false,
-                      borderRadius: indicatorRadius,
-                      paintBackground: true,
-                      paintGlass: !isPremiumQuality,
-                      settings: widget.indicatorSettings,
-                      pinchStrength: widget.indicatorPinchStrength,
-                      expansion: widget.indicatorExpansion,
-                      backgroundKey: widget.backgroundKey,
+            // Native iOS jelly (see IndicatorJellyPhysics). Horizontal only;
+            // the lead/trail values are directional, so mirror in RTL.
+            final jellyPhysics =
+                widget.indicatorJelly ?? IndicatorJellyPhysics.native;
+            return IndicatorJellyBuilder(
+              target: _mainAlign,
+              lead: value,
+              itemCount: widget.segments.length,
+              dragging: _isDragging,
+              usePointVelocity: widget.direction == Axis.horizontal,
+              physics: jellyPhysics,
+              child: nativeLens != null
+                  ? _buildSegmentsInteractionFlex()
+                  : _buildSegmentsFlex(
+                      selectedStyle: selectedTextStyle,
+                      unselectedStyle: unselectedTextStyle,
+                      selectedIconColor: restingSelectedIconColor,
+                      unselectedIconColor: unselectedIconColor,
+                      animateSelectedTextStyle: true,
                     ),
-                    // Segment labels paint between the two indicator passes so
-                    // the premium glass layer above can refract them.
-                    child!,
-                    // Pass 2 (premium only) — glass-only pass rendered ABOVE
-                    // the labels so the shader samples and refracts them,
-                    // matching the iOS 26 refraction seen in GlassTabBar.
-                    if (isPremiumQuality)
-                      AnimatedGlassIndicator(
-                        velocity: velocity,
+              builder: (context, nativeJelly, segmentsChild) {
+                final IndicatorJelly? jelly =
+                    jellyPhysics.enabled && widget.direction == Axis.horizontal
+                        ? (Directionality.of(context) == TextDirection.rtl
+                            ? nativeJelly.mirrored
+                            : nativeJelly)
+                        : null;
+                return SpringBuilder(
+                  spring: GlassSpring.snappy(
+                    duration: const Duration(milliseconds: 300),
+                  ),
+                  // Show glass bloom when: pressed, dragging, OR indicator is still
+                  // settling toward its target. Threshold 0.05 matches
+                  // tab_bar_internal.dart for consistent cross-component behaviour.
+                  value: _isDown || isMoving ? 1.0 : 0.0,
+                  builder: (context, thickness, child) {
+                    final isPremiumQuality =
+                        widget.quality == GlassQuality.premium;
+                    // While the indicator is in transit to a newly selected segment
+                    // (isMoving), the resting pill is not underneath selectedIndex
+                    // yet even on the first frame before thickness ramps to 0.15.
+                    final glassPhase =
+                        isMoving ? 1.0 : (thickness / 0.15).clamp(0.0, 1.0);
+
+                    if (nativeLens != null) {
+                      final isResting =
+                          !_isDown && !isMoving && thickness <= 0.001;
+                      final clipBehavior = isResting
+                          ? Clip.antiAlias
+                          : Clip.antiAliasWithSaveLayer;
+                      final textDirection = Directionality.of(context);
+                      final resolvedAlignment =
+                          alignment.resolve(textDirection);
+                      final resolvedExpansion =
+                          widget.indicatorExpansion.resolve(textDirection);
+                      final maxExpansion = math.max(
+                        math.max(
+                            resolvedExpansion.left, resolvedExpansion.right),
+                        math.max(
+                            resolvedExpansion.top, resolvedExpansion.bottom),
+                      );
+                      final lensBleed =
+                          math.max(_kMinLensBleed, maxExpansion + 12.0);
+                      final classicTransform =
+                          DraggableIndicatorPhysics.buildJellyTransform(
+                        velocity: widget.direction == Axis.horizontal
+                            ? Offset(velocity, 0)
+                            : Offset(0, velocity),
+                        maxDistortion: 0.8,
+                        velocityScale: 10,
+                      );
+                      final selectedClipper = JellyClipper(
                         itemCount: widget.segments.length,
-                        alignment: alignment,
+                        alignment: resolvedAlignment,
                         direction: widget.direction,
                         thickness: thickness,
-                        quality: widget.quality,
-                        indicatorColor: indicatorColor,
-                        isBackgroundIndicator: false,
+                        expansion: resolvedExpansion,
+                        transform: classicTransform,
+                        jelly: jelly,
                         borderRadius: indicatorRadius,
-                        paintBackground: false,
-                        paintGlass: true,
-                        settings: widget.indicatorSettings,
-                        pinchStrength: widget.indicatorPinchStrength,
-                        expansion: widget.indicatorExpansion,
-                        backgroundKey: widget.backgroundKey,
-                      ),
-                  ],
-                );
-              },
-              child: Flex(
-                direction: widget.direction,
-                children: [
-                  for (var i = 0; i < widget.segments.length; i++)
-                    Expanded(
-                      child: RepaintBoundary(
-                        child: GestureDetector(
-                          excludeFromSemantics: true,
-                          onTap: () => _onSegmentTap(i),
-                          onTapDown: (_) {
-                            if (!widget.segments[i].enabled) return;
-                            if (i != widget.selectedIndex) {
-                              widget.onSegmentSelected(i);
-                            }
-                          },
-                          behavior: HitTestBehavior.opaque,
-                          child: GlassFocusRegion(
-                            enabled: widget.segments[i].enabled,
-                            isButton: true,
-                            tracksSelection: true,
-                            isSelected: widget.selectedIndex == i,
-                            semanticLabel: widget.segments[i].semanticLabel ??
-                                widget.segments[i].label,
-                            onKeyboardActivate: () => _onSegmentTap(i),
-                            semanticOnTap: () => _onSegmentTap(i),
-                            isFocusedNotifier: _focusNotifiers[i],
-                            isHoveredNotifier: _hoverNotifiers[i],
-                            shape:
-                                const LiquidRoundedRectangle(borderRadius: 8.0),
-                            child: Center(
-                              child: IgnorePointer(
-                                ignoring: !widget.segments[i].enabled,
-                                child: Opacity(
-                                  opacity:
-                                      widget.segments[i].enabled ? 1.0 : 0.38,
-                                  child: _buildSegmentContent(
-                                    widget.segments[i],
-                                    isSelected: widget.selectedIndex == i,
-                                    selectedStyle: selectedTextStyle,
-                                    unselectedStyle: unselectedTextStyle,
+                        indicatorPadding: EdgeInsets.zero,
+                      );
+                      final inverseClipper = JellyClipper(
+                        itemCount: widget.segments.length,
+                        alignment: resolvedAlignment,
+                        direction: widget.direction,
+                        thickness: thickness,
+                        expansion: resolvedExpansion,
+                        transform: classicTransform,
+                        jelly: jelly,
+                        borderRadius: indicatorRadius,
+                        indicatorPadding: EdgeInsets.zero,
+                        inverse: true,
+                      );
+                      final Widget selectedOverlayChild =
+                          (needsLensColorShift && glassPhase > 0.0)
+                              ? _buildVisualSegmentsFlex(
+                                  style: selectedTextStyle.copyWith(
+                                    color: Color.lerp(
+                                      restingSelectedTextColor,
+                                      lensSelectedTextColor,
+                                      glassPhase,
+                                    ),
+                                  ),
+                                  iconColor: Color.lerp(
+                                    restingSelectedIconColor,
+                                    lensSelectedIconColor,
+                                    glassPhase,
+                                  )!,
+                                )
+                              : restingSelectedVisuals!;
+
+                      return Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          // Pass 1 — solid resting pill below labels.
+                          AnimatedGlassIndicator(
+                            velocity: velocity,
+                            jelly: jelly,
+                            itemCount: widget.segments.length,
+                            alignment: alignment,
+                            direction: widget.direction,
+                            thickness: thickness,
+                            quality: widget.quality,
+                            indicatorColor: indicatorColor,
+                            isBackgroundIndicator: false,
+                            borderRadius: indicatorRadius,
+                            paintBackground: true,
+                            paintGlass: false,
+                            shadows: restingShadows,
+                            settings: widget.indicatorSettings,
+                            pinchStrength: widget.indicatorPinchStrength,
+                            expansion: widget.indicatorExpansion,
+                            backgroundKey: widget.backgroundKey,
+                          ),
+                          // Pass 2 — unselected visuals outside the lens
+                          // (inverse-clipped, non-interactive so the selected
+                          // segment's hit-testing and focus ring are never
+                          // punched out by the inverse clip).
+                          ClipPath(
+                            clipBehavior: Clip.antiAlias,
+                            clipper: inverseClipper,
+                            child: unselectedVisuals!,
+                          ),
+                          // Pass 2.5 — unclipped interactive hit-test, keyboard
+                          // focus, and semantics layer across all segments.
+                          child!,
+                          // Pass 3 — glass lens with native backdrop warp
+                          // (inner shadow painted above warped content below).
+                          AnimatedGlassIndicator(
+                            velocity: velocity,
+                            jelly: jelly,
+                            itemCount: widget.segments.length,
+                            alignment: alignment,
+                            direction: widget.direction,
+                            thickness: thickness,
+                            quality: widget.quality,
+                            indicatorColor: indicatorColor,
+                            isBackgroundIndicator: false,
+                            borderRadius: indicatorRadius,
+                            paintBackground: false,
+                            paintGlass: true,
+                            paintInnerShadow: false,
+                            lensOptics: nativeLens,
+                            settings: widget.indicatorSettings,
+                            pinchStrength: widget.indicatorPinchStrength,
+                            expansion: widget.indicatorExpansion,
+                            backgroundKey: widget.backgroundKey,
+                          ),
+                          // Pass 4 — selected-style segments warped through
+                          // lens_content_warp.frag above the glass.
+                          Positioned(
+                            left: -lensBleed,
+                            top: -lensBleed,
+                            right: -lensBleed,
+                            bottom: -lensBleed,
+                            child: IgnorePointer(
+                              child: ExcludeFocus(
+                                child: ExcludeSemantics(
+                                  child: LensContentWarp(
+                                    optics: nativeLens,
+                                    lift: thickness,
+                                    clipBehavior: clipBehavior,
+                                    backdrop: isLight
+                                        ? const Color(0xFFF5F5F7)
+                                        : const Color(0xFF2A2A2C),
+                                    lensGeometry: (size) {
+                                      final lens = selectedClipper.lensGeometry(
+                                        Size(
+                                          size.width - 2 * lensBleed,
+                                          size.height - 2 * lensBleed,
+                                        ),
+                                      );
+                                      return (
+                                        rrect: lens.rrect.shift(
+                                          Offset(lensBleed, lensBleed),
+                                        ),
+                                        transform: Matrix4.translationValues(
+                                          lensBleed,
+                                          lensBleed,
+                                          0,
+                                        )
+                                          ..multiply(lens.transform)
+                                          ..translateByDouble(
+                                            -lensBleed,
+                                            -lensBleed,
+                                            0,
+                                            1,
+                                          ),
+                                      );
+                                    },
+                                    child: Padding(
+                                      padding: EdgeInsets.all(lensBleed),
+                                      child: selectedOverlayChild,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
+                          // Pass 5 — lens inner shadow on top of warped content
+                          // (only mounted while lifted for zero idle overhead).
+                          if (thickness > 0.05)
+                            AnimatedGlassIndicator(
+                              velocity: velocity,
+                              jelly: jelly,
+                              itemCount: widget.segments.length,
+                              alignment: alignment,
+                              direction: widget.direction,
+                              thickness: thickness,
+                              quality: widget.quality,
+                              indicatorColor: indicatorColor,
+                              isBackgroundIndicator: false,
+                              borderRadius: indicatorRadius,
+                              paintBackground: false,
+                              paintGlass: false,
+                              paintInnerShadow: true,
+                              settings: widget.indicatorSettings,
+                              pinchStrength: widget.indicatorPinchStrength,
+                              expansion: widget.indicatorExpansion,
+                              backgroundKey: widget.backgroundKey,
+                            ),
+                        ],
+                      );
+                    }
+
+                    final effectiveSegmentsChild =
+                        (needsLensColorShift && glassPhase > 0.0)
+                            ? _buildSegmentsFlex(
+                                selectedStyle: selectedTextStyle.copyWith(
+                                  color: Color.lerp(
+                                    restingSelectedTextColor,
+                                    lensSelectedTextColor,
+                                    glassPhase,
+                                  ),
+                                ),
+                                unselectedStyle: unselectedTextStyle,
+                                selectedIconColor: Color.lerp(
+                                  restingSelectedIconColor,
+                                  lensSelectedIconColor,
+                                  glassPhase,
+                                )!,
+                                unselectedIconColor: unselectedIconColor,
+                                animateSelectedTextStyle: false,
+                              )
+                            : child!;
+
+                    return Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        // Pass 1 — solid background pill, always below labels.
+                        // For non-premium quality the glass effect is also included
+                        // here (single-pass, cheaper path).
+                        AnimatedGlassIndicator(
+                          velocity: velocity,
+                          jelly: jelly,
+                          itemCount: widget.segments.length,
+                          alignment: alignment,
+                          direction: widget.direction,
+                          thickness: thickness,
+                          quality: widget.quality,
+                          indicatorColor: indicatorColor,
+                          isBackgroundIndicator: false,
+                          borderRadius: indicatorRadius,
+                          paintBackground: true,
+                          paintGlass: !isPremiumQuality,
+                          shadows: restingShadows,
+                          settings: widget.indicatorSettings,
+                          pinchStrength: widget.indicatorPinchStrength,
+                          expansion: widget.indicatorExpansion,
+                          backgroundKey: widget.backgroundKey,
                         ),
-                      ),
-                    ),
-                ],
-              ),
-            );
+                        // Segment labels paint between the two indicator passes so
+                        // the premium glass layer above can refract them.
+                        effectiveSegmentsChild,
+                        // Pass 2 (premium only) — glass-only pass rendered ABOVE
+                        // the labels so the shader samples and refracts them,
+                        // matching the iOS 26 refraction seen in GlassTabBar.
+                        if (isPremiumQuality)
+                          AnimatedGlassIndicator(
+                            velocity: velocity,
+                            jelly: jelly,
+                            itemCount: widget.segments.length,
+                            alignment: alignment,
+                            direction: widget.direction,
+                            thickness: thickness,
+                            quality: widget.quality,
+                            indicatorColor: indicatorColor,
+                            isBackgroundIndicator: false,
+                            borderRadius: indicatorRadius,
+                            paintBackground: false,
+                            paintGlass: true,
+                            settings: widget.indicatorSettings,
+                            pinchStrength: widget.indicatorPinchStrength,
+                            expansion: widget.indicatorExpansion,
+                            backgroundKey: widget.backgroundKey,
+                          ),
+                      ],
+                    );
+                  },
+                  child: segmentsChild,
+                );
+              }, // IndicatorJellyBuilder builder
+            ); // IndicatorJellyBuilder
           },
-          child: Flex(
-            direction: widget.direction,
-            children: [
-              for (var i = 0; i < widget.segments.length; i++)
-                Expanded(
-                  child: Center(
-                    child: widget.segments[i].label != null
-                        ? Text(widget.segments[i].label!)
-                        : (widget.segments[i].icon ?? const SizedBox.shrink()),
-                  ),
-                ),
-            ],
-          ),
         ),
       ),
     );
@@ -464,14 +801,154 @@ class SegmentedControlContentState extends State<SegmentedControlContent> {
 
   // ── Segment content builder ───────────────────────────────────────────────
 
+  Widget _buildSegmentsFlex({
+    required TextStyle selectedStyle,
+    required TextStyle unselectedStyle,
+    required Color selectedIconColor,
+    required Color unselectedIconColor,
+    required bool animateSelectedTextStyle,
+  }) {
+    return Flex(
+      direction: widget.direction,
+      children: [
+        for (var i = 0; i < widget.segments.length; i++)
+          Expanded(
+            child: RepaintBoundary(
+              child: GestureDetector(
+                excludeFromSemantics: true,
+                onTap: widget.enabled ? () => _onSegmentTap(i) : null,
+                onTapDown: widget.enabled
+                    ? (_) {
+                        if (!widget.segments[i].enabled) return;
+                        if (i != widget.selectedIndex) {
+                          widget.onSegmentSelected(i);
+                        }
+                      }
+                    : null,
+                behavior: HitTestBehavior.opaque,
+                child: GlassFocusRegion(
+                  enabled: widget.enabled && widget.segments[i].enabled,
+                  isButton: true,
+                  tracksSelection: true,
+                  isSelected: widget.selectedIndex == i,
+                  semanticLabel: widget.segments[i].semanticLabel ??
+                      widget.segments[i].label,
+                  onKeyboardActivate: () => _onSegmentTap(i),
+                  semanticOnTap: () => _onSegmentTap(i),
+                  shape: const LiquidRoundedRectangle(borderRadius: 8.0),
+                  child: Center(
+                    child: IgnorePointer(
+                      ignoring: !widget.segments[i].enabled,
+                      child: Opacity(
+                        opacity: widget.segments[i].enabled ? 1.0 : 0.38,
+                        child: _buildSegmentContent(
+                          widget.segments[i],
+                          isSelected: widget.selectedIndex == i,
+                          selectedStyle: selectedStyle,
+                          unselectedStyle: unselectedStyle,
+                          selectedIconColor: selectedIconColor,
+                          unselectedIconColor: unselectedIconColor,
+                          animateStyle: !(widget.selectedIndex == i &&
+                              !animateSelectedTextStyle),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Unclipped interactive hit-test, focus, and semantics layer used when
+  /// two-layer [LensContentWarp] paints the segment visuals separately.
+  ///
+  /// Keeping hit-testing and [GlassFocusRegion] outside the inverse [ClipPath]
+  /// ensures pressing directly on the selected segment still triggers pointer
+  /// events, drags, hover highlights, focus rings, and VoiceOver hit-testing.
+  Widget _buildSegmentsInteractionFlex() {
+    return Flex(
+      direction: widget.direction,
+      children: [
+        for (var i = 0; i < widget.segments.length; i++)
+          Expanded(
+            child: GestureDetector(
+              excludeFromSemantics: true,
+              onTap: widget.enabled ? () => _onSegmentTap(i) : null,
+              onTapDown: widget.enabled
+                  ? (_) {
+                      if (!widget.segments[i].enabled) return;
+                      if (i != widget.selectedIndex) {
+                        widget.onSegmentSelected(i);
+                      }
+                    }
+                  : null,
+              behavior: HitTestBehavior.opaque,
+              child: GlassFocusRegion(
+                enabled: widget.enabled && widget.segments[i].enabled,
+                isButton: true,
+                tracksSelection: true,
+                isSelected: widget.selectedIndex == i,
+                semanticLabel: widget.segments[i].semanticLabel ??
+                    widget.segments[i].label,
+                onKeyboardActivate: () => _onSegmentTap(i),
+                semanticOnTap: () => _onSegmentTap(i),
+                shape: const LiquidRoundedRectangle(borderRadius: 8.0),
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Builds a pure visual (non-interactive, non-semantic) segment strip used
+  /// for both the inverse-clipped unselected layer and the [LensContentWarp]
+  /// selected overlay.
+  Widget _buildVisualSegmentsFlex({
+    required TextStyle style,
+    required Color iconColor,
+  }) {
+    return Flex(
+      direction: widget.direction,
+      children: [
+        for (var i = 0; i < widget.segments.length; i++)
+          Expanded(
+            child: Center(
+              child: Opacity(
+                opacity: widget.segments[i].enabled ? 1.0 : 0.38,
+                child: _buildSegmentContent(
+                  widget.segments[i],
+                  isSelected: true,
+                  selectedStyle: style,
+                  unselectedStyle: style,
+                  selectedIconColor: iconColor,
+                  unselectedIconColor: iconColor,
+                  animateStyle: false,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   /// Builds the content for a single segment — label only, icon only, or both.
   Widget _buildSegmentContent(
     GlassSegment tab, {
     required bool isSelected,
     required TextStyle selectedStyle,
     required TextStyle unselectedStyle,
+    required Color selectedIconColor,
+    required Color unselectedIconColor,
+    required bool animateStyle,
   }) {
     final style = isSelected ? selectedStyle : unselectedStyle;
+    final iconColor = isSelected ? selectedIconColor : unselectedIconColor;
+    final styleDuration =
+        animateStyle ? const Duration(milliseconds: 200) : Duration.zero;
     final hasLabel = tab.label != null && tab.label!.isNotEmpty;
     final hasIcon = tab.icon != null;
 
@@ -481,14 +958,14 @@ class SegmentedControlContentState extends State<SegmentedControlContent> {
         children: [
           IconTheme(
             data: IconThemeData(
-              color: style.color,
+              color: iconColor,
               size: 16,
             ),
             child: tab.icon!,
           ),
           const SizedBox(height: 2),
           AnimatedDefaultTextStyle(
-            duration: const Duration(milliseconds: 200),
+            duration: styleDuration,
             style: style,
             child: Text(
               tab.label!,
@@ -502,13 +979,13 @@ class SegmentedControlContentState extends State<SegmentedControlContent> {
 
     if (hasIcon) {
       return IconTheme(
-        data: IconThemeData(color: style.color, size: 20),
+        data: IconThemeData(color: iconColor, size: 20),
         child: tab.icon!,
       );
     }
 
     return AnimatedDefaultTextStyle(
-      duration: const Duration(milliseconds: 200),
+      duration: styleDuration,
       style: style,
       child: Text(
         tab.label ?? '',

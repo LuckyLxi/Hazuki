@@ -238,7 +238,7 @@ Future<ui.Image> _renderLens(
 
   final shader = renderProgram.fragmentShader();
   try {
-    for (var index = 0; index <= 46; index++) {
+    for (var index = 0; index <= 62; index++) {
       shader.setFloat(index, 0);
     }
     final uniforms = <int, double>{
@@ -261,7 +261,7 @@ Future<ui.Image> _renderLens(
       39: 0.2,
       40: model.index.toDouble(),
       44: 1,
-      46: 24 * dpr,
+      62: 24 * dpr,
     };
     for (final entry in uniforms.entries) {
       shader.setFloat(entry.key, entry.value);

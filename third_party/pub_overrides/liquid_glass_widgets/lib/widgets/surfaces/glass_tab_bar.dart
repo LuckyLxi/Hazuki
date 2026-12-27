@@ -3,11 +3,18 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 
 import '../../constants/glass_defaults.dart';
 import '../../src/renderer/glass_backdrop_group.dart';
+import '../../src/renderer/glass_backdrop_group_boundary.dart'
+    show GlassBackdropHoistSlot;
 import '../../src/renderer/liquid_glass_renderer.dart';
+import '../../theme/glass_theme_helpers.dart';
 
 import '../../src/types/glass_interaction_behavior.dart';
 import '../../types/glass_quality.dart';
+import '../../utils/indicator_jelly.dart';
+import '../../utils/indicator_lens.dart';
 import '../overlays/glass_menu.dart' show GlassMenuAlignment;
+import '../../theme/glass_theme.dart';
+import '../../types/glass_style.dart';
 import '../shared/inherited_liquid_glass.dart';
 import 'shared/glass_search_bar_config.dart';
 import 'shared/tab_bar_accessory_placement.dart';
@@ -196,9 +203,9 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     double bottomAccessorySpacing = 6.0,
     double? bottomAccessoryHeight,
     double spacing = 8,
-    double horizontalPadding = 20,
+    double horizontalPadding = 21,
     double verticalPadding = 20,
-    double barHeight = 64,
+    double barHeight = 62,
     double barBorderRadius = _kDefaultBottomBorderRadius,
     EdgeInsetsGeometry tabPadding = const EdgeInsets.symmetric(horizontal: 4),
     double iconLabelSpacing = 4,
@@ -210,13 +217,15 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     Color? indicatorColor,
     LiquidGlassSettings? indicatorSettings,
     double indicatorPinchStrength = 0.4,
+    IndicatorJellyPhysics? indicatorJelly,
+    IndicatorLensOptics? indicatorLens,
     Color? selectedIconColor,
     Color? unselectedIconColor,
     Color? selectedLabelColor,
     Color? unselectedLabelColor,
     TextStyle? selectedLabelStyle,
     TextStyle? unselectedLabelStyle,
-    double iconSize = 24,
+    double? iconSize,
     double labelFontSize = 11,
     TextStyle? textStyle,
     Duration glowDuration = const Duration(milliseconds: 300),
@@ -225,7 +234,7 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     double glowOpacity = 0.6,
     GlassQuality? quality,
     GlassQuality? backgroundQuality,
-    double magnification = 1.15,
+    double? magnification,
     double innerBlur = 0.0,
     MaskingQuality maskingQuality = MaskingQuality.high,
     GlobalKey? backgroundKey,
@@ -269,6 +278,8 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
           indicatorColor: indicatorColor,
           indicatorSettings: indicatorSettings,
           indicatorPinchStrength: indicatorPinchStrength,
+          indicatorJelly: indicatorJelly,
+          indicatorLens: indicatorLens,
           selectedIconColor: selectedIconColor,
           unselectedIconColor: unselectedIconColor,
           selectedLabelColor: selectedLabelColor,
@@ -339,12 +350,12 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     double barHeight = 40,
     double barBorderRadius = 100,
     double labelFontSize = 13,
-    double iconSize = 18,
+    double? iconSize = 18,
     EdgeInsetsGeometry tabPadding = const EdgeInsets.symmetric(horizontal: 8),
     EdgeInsetsGeometry indicatorExpansion =
         const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
     // No magnification for compact label-centric layout
-    double magnification = 1.0,
+    double? magnification = 1.0,
     double innerBlur = 0.0,
     // Standard shared params
     double spacing = 4,
@@ -355,6 +366,8 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     Color? indicatorColor,
     LiquidGlassSettings? indicatorSettings,
     double indicatorPinchStrength = 0.4,
+    IndicatorJellyPhysics? indicatorJelly,
+    IndicatorLensOptics? indicatorLens,
     double? indicatorBorderRadius,
     Color? selectedIconColor,
     Color? unselectedIconColor,
@@ -412,6 +425,8 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
           indicatorColor: indicatorColor,
           indicatorSettings: indicatorSettings,
           indicatorPinchStrength: indicatorPinchStrength,
+          indicatorJelly: indicatorJelly,
+          indicatorLens: indicatorLens,
           indicatorBorderRadius: indicatorBorderRadius,
           selectedIconColor: selectedIconColor,
           unselectedIconColor: unselectedIconColor,
@@ -463,9 +478,9 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     double bottomAccessorySpacing = 6.0,
     double? bottomAccessoryHeight,
     double spacing = 8,
-    double horizontalPadding = 20,
+    double horizontalPadding = 21,
     double verticalPadding = 20,
-    double barHeight = 64,
+    double barHeight = 62,
     double searchBarHeight = 50,
     double barBorderRadius = _kDefaultBottomBorderRadius,
     EdgeInsetsGeometry tabPadding = const EdgeInsets.symmetric(horizontal: 4),
@@ -478,13 +493,15 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     Color? indicatorColor,
     LiquidGlassSettings? indicatorSettings,
     double indicatorPinchStrength = 0.4,
+    IndicatorJellyPhysics? indicatorJelly,
+    IndicatorLensOptics? indicatorLens,
     Color? selectedIconColor,
     Color? unselectedIconColor,
     Color? selectedLabelColor,
     Color? unselectedLabelColor,
     TextStyle? selectedLabelStyle,
     TextStyle? unselectedLabelStyle,
-    double iconSize = 24,
+    double? iconSize,
     double labelFontSize = 11,
     TextStyle? textStyle,
     Duration glowDuration = const Duration(milliseconds: 300),
@@ -498,7 +515,7 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     double? interactionGlowRadius,
     GlassQuality? quality,
     GlassQuality? backgroundQuality,
-    double magnification = 1.15,
+    double? magnification,
     double innerBlur = 0.0,
     bool platformViewBackdrop = false,
     bool passthroughOverPlatformView = false,
@@ -549,6 +566,8 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
           indicatorColor: indicatorColor,
           indicatorSettings: indicatorSettings,
           indicatorPinchStrength: indicatorPinchStrength,
+          indicatorJelly: indicatorJelly,
+          indicatorLens: indicatorLens,
           selectedIconColor: selectedIconColor,
           unselectedIconColor: unselectedIconColor,
           selectedLabelColor: selectedLabelColor,
@@ -667,9 +686,9 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     double bottomAccessorySpacing = 6.0,
     double? bottomAccessoryHeight,
     double spacing = 8,
-    double horizontalPadding = 20,
+    double horizontalPadding = 21,
     double verticalPadding = 20,
-    double barHeight = 64,
+    double barHeight = 62,
     double minimizedBarHeight = 50,
     double barBorderRadius = _kDefaultBottomBorderRadius,
     EdgeInsetsGeometry tabPadding = const EdgeInsets.symmetric(horizontal: 4),
@@ -682,13 +701,15 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     Color? indicatorColor,
     LiquidGlassSettings? indicatorSettings,
     double indicatorPinchStrength = 0.4,
+    IndicatorJellyPhysics? indicatorJelly,
+    IndicatorLensOptics? indicatorLens,
     Color? selectedIconColor,
     Color? unselectedIconColor,
     Color? selectedLabelColor,
     Color? unselectedLabelColor,
     TextStyle? selectedLabelStyle,
     TextStyle? unselectedLabelStyle,
-    double iconSize = 24,
+    double? iconSize,
     double labelFontSize = 11,
     TextStyle? textStyle,
     Duration glowDuration = const Duration(milliseconds: 300),
@@ -702,7 +723,7 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
     double? interactionGlowRadius,
     GlassQuality? quality,
     GlassQuality? backgroundQuality,
-    double magnification = 1.15,
+    double? magnification,
     double innerBlur = 0.0,
     bool platformViewBackdrop = false,
     bool passthroughOverPlatformView = false,
@@ -754,6 +775,8 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
           indicatorColor: indicatorColor,
           indicatorSettings: indicatorSettings,
           indicatorPinchStrength: indicatorPinchStrength,
+          indicatorJelly: indicatorJelly,
+          indicatorLens: indicatorLens,
           selectedIconColor: selectedIconColor,
           unselectedIconColor: unselectedIconColor,
           selectedLabelColor: selectedLabelColor,
@@ -810,21 +833,23 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
       this.unselectedLabelColor,
       this.selectedLabelStyle,
       this.unselectedLabelStyle,
-      this.iconSize = 24.0,
+      this.iconSize,
       this.settings,
       this.quality,
       this.backgroundQuality,
       this.indicatorSettings,
       this.indicatorPinchStrength = 0.4,
+      this.indicatorJelly,
+      this.indicatorLens,
       this.indicatorExpansion =
           const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       this.backgroundKey,
       this.maskingQuality = MaskingQuality.high,
       // Bottom / searchable shared
       this.spacing = 8,
-      this.horizontalPadding = 20,
+      this.horizontalPadding = 21,
       this.verticalPadding = 20,
-      this.barHeight = 64,
+      this.barHeight = 62,
       this.barBorderRadius = _kDefaultBottomBorderRadius,
       this.tabPadding = const EdgeInsets.symmetric(horizontal: 4),
       this.iconLabelSpacing = 4,
@@ -832,7 +857,7 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
       this.groupBackdrop = true,
       this.blendAmount = 10,
       this.showIndicator = true,
-      this.magnification = 1.15,
+      this.magnification,
       this.innerBlur = 0.0,
       this.glowDuration = const Duration(milliseconds: 300),
       this.glowBlurRadius = 32,
@@ -925,7 +950,10 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
   final TextStyle? unselectedLabelStyle;
 
   /// Size of the icons.
-  final double iconSize;
+  ///
+  /// When null, defaults to 27.5 for [GlassStyle.ios27] and 24.0 for
+  /// [GlassStyle.classic] on bottom, searchable, and minimizable bars.
+  final double? iconSize;
 
   /// Glass effect settings.
   final LiquidGlassSettings? settings;
@@ -970,6 +998,25 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
   /// Set to `0.0` to disable the effect entirely, or `1.0` to restore the
   /// original full-strength warp.
   final double indicatorPinchStrength;
+
+  /// Physics of the native iOS jelly that stretches the indicator while it
+  /// travels and squishes it when it lands.
+  ///
+  /// Defaults to [IndicatorJellyPhysics.native], measured from UIKit. Change
+  /// single values with [IndicatorJellyPhysics.copyWith], or pass
+  /// [IndicatorJellyPhysics.disabled] for the classic velocity squash.
+  /// Applies to horizontal tab bar layouts (not the vertical strip layout).
+  final IndicatorJellyPhysics? indicatorJelly;
+
+  /// Optics of the lifted lens: how it bends the selected items and the
+  /// backdrop under it (see [IndicatorLensOptics]).
+  ///
+  /// Defaults to [IndicatorLensOptics.native], measured from UIKit. It runs
+  /// on Impeller at [GlassQuality.premium]; elsewhere, or with
+  /// [IndicatorLensOptics.disabled], the lens keeps its single-pass
+  /// refraction. Applies to [GlassTabBar.bottom], [GlassTabBar.inline],
+  /// [GlassTabBar.searchable], and [GlassTabBar.minimizable].
+  final IndicatorLensOptics? indicatorLens;
 
   /// Expansion padding applied to the active indicator pill during interaction.
   ///
@@ -1049,7 +1096,11 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
   final bool showIndicator;
 
   /// Selected-icon magnification inside the indicator (bottom/searchable).
-  final double magnification;
+  ///
+  /// When null, defaults to 1.16 — the scale UIKit gives the selected items
+  /// while the lens is lifted — across [GlassStyle.ios27], [GlassStyle.ios26],
+  /// and [GlassStyle.classic].
+  final double? magnification;
 
   /// Blur applied to content inside the indicator (bottom/searchable).
   final double innerBlur;
@@ -1086,9 +1137,10 @@ class GlassTabBar extends StatefulWidget with GlassDynamicPreferredSize {
 
   /// Peak scale applied at maximum press depth.
   ///
-  /// null (default): the search and trailing circles press like a native
-  /// button (~17 pt growth) and the bar surface keeps its subtle 1.04. A
-  /// number applies that fixed factor everywhere instead.
+  /// null (default on searchable/minimizable): the search and trailing circles
+  /// press like a native button (~17 pt growth) and the bar surface keeps its
+  /// subtle `1.04` press-lift across all styles. A number applies that fixed
+  /// factor everywhere instead.
   final double? pressScale;
 
   /// Directional glow color on press. Null = theme default.
@@ -1318,12 +1370,109 @@ class _GlassTabBarState extends State<GlassTabBar> {
     if (mounted) setState(() {});
   }
 
+  /// Selected-item magnification inside the lifted indicator.
+  ///
+  /// An explicit [GlassTabBar.magnification] always wins. Otherwise defaults to
+  /// 1.16 across styles, the scale UIKit gives every selected-copy tab button
+  /// while the lens is lifted — pairing with the 27.5 pt base icon on
+  /// [GlassStyle.ios27] / [GlassStyle.ios26] and 24.0 pt on
+  /// [GlassStyle.classic].
+  double _resolveMagnification(BuildContext context) {
+    return widget.magnification ?? 1.16;
+  }
+
+  /// Icon size for tab items.
+  ///
+  /// An explicit [GlassTabBar.iconSize] always wins. Otherwise the value
+  /// follows the active [GlassStyle]: native iOS 27 `UITabBar` renders
+  /// large-scale SF Symbols whose visual bounds match a 27.5 pt
+  /// `CupertinoIcons` glyph (measured on iOS 27.0 `24A434`), while the
+  /// classic iOS 26 calibration is 24.0.
+  double _resolveIconSize(BuildContext context) {
+    final explicit = widget.iconSize;
+    if (explicit != null) return explicit;
+    final style = GlassTheme.maybeOf(context)?.data.style ?? GlassStyle.ios27;
+    return style == GlassStyle.classic ? 24.0 : 27.5;
+  }
+
+  /// Vertical spacing between icon and label, adjusted for the larger iOS 27
+  /// icon bounding box when [iconSize] is not explicitly overridden so overall
+  /// tab item height stays identical to native `UITabBar` (`~32 pt` at rest).
+  double _resolveIconLabelSpacing(BuildContext context) {
+    if (widget.iconSize != null || widget.iconLabelSpacing != 4.0) {
+      return widget.iconLabelSpacing;
+    }
+    final style = GlassTheme.maybeOf(context)?.data.style ?? GlassStyle.ios27;
+    return style == GlassStyle.classic ? 4.0 : 2.0;
+  }
+
+  static const double _kPremiumVerticalExpansion = 8.0;
+  static const double _kStandardVerticalExpansion = 10.5;
+  static const double _kClassicHorizontalExpansion = 12.0;
+  static const double _kNativeHorizontalExpansion = 11.0;
+
+  /// Lifted indicator expansion beyond the resting selection pill.
+  ///
+  /// When [indicatorExpansion] is left at its default
+  /// `EdgeInsets.symmetric(horizontal: 12, vertical: 8)`, iOS 27 / iOS 26 mode
+  /// uses `EdgeInsets.symmetric(horizontal: 11, vertical: 8)` on
+  /// [GlassQuality.premium] — matching native `_UILiquidLensView` overhanging
+  /// the 4 pt-padded bar platter by 4 pt on top and bottom. On
+  /// [GlassQuality.standard] and [GlassQuality.minimal] (which do not apply
+  /// background texture vertical pinch), vertical expansion is `10.5` pt
+  /// (`6.5` pt net overhang) so the lifted capsule clearly crowns above and
+  /// below the bar border.
+  EdgeInsetsGeometry _resolveIndicatorExpansion(BuildContext context) {
+    if (widget._placement == _GlassTabBarPlacement.inline ||
+        widget.indicatorExpansion !=
+            const EdgeInsets.symmetric(
+              horizontal: _kClassicHorizontalExpansion,
+              vertical: _kPremiumVerticalExpansion,
+            )) {
+      return widget.indicatorExpansion;
+    }
+    final style = GlassTheme.maybeOf(context)?.data.style ?? GlassStyle.ios27;
+    final effectiveQuality = GlassThemeHelpers.resolveQuality(
+      context,
+      widgetQuality: widget.quality,
+      fallback: GlassQuality.premium,
+    );
+    final isStdPath = effectiveQuality == GlassQuality.standard ||
+        effectiveQuality == GlassQuality.minimal;
+    final verticalExpansion =
+        isStdPath ? _kStandardVerticalExpansion : _kPremiumVerticalExpansion;
+    return EdgeInsets.symmetric(
+      horizontal: style == GlassStyle.classic
+          ? _kClassicHorizontalExpansion
+          : _kNativeHorizontalExpansion,
+      vertical: verticalExpansion,
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => GlassBackdropGroup(
-        enabled: widget.groupBackdrop,
-        joinEnclosing: true,
-        child: Builder(builder: _buildPlacement),
-      );
+  Widget build(BuildContext context) {
+    final bool startsLocalGroup =
+        widget.groupBackdrop && GlassBackdropGroup.keyOf(context) == null;
+    return GlassBackdropGroup(
+      enabled: widget.groupBackdrop,
+      joinEnclosing: true,
+      child: Stack(
+        fit: StackFit.passthrough,
+        clipBehavior: Clip.none,
+        children: [
+          if (startsLocalGroup)
+            const Positioned.fill(
+              key: ValueKey('glass_tab_bar_backdrop_hoist'),
+              child: IgnorePointer(child: GlassBackdropHoistSlot()),
+            ),
+          KeyedSubtree(
+            key: const ValueKey('glass_tab_bar_content'),
+            child: Builder(builder: _buildPlacement),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildPlacement(BuildContext context) {
     // In iPhone Duo's vertical bar strip the bottom placements become an
@@ -1363,7 +1512,7 @@ class _GlassTabBarState extends State<GlassTabBar> {
       indicatorSettings: widget.indicatorSettings,
       selectedIconColor: widget.selectedIconColor,
       unselectedIconColor: widget.unselectedIconColor,
-      iconSize: widget.iconSize,
+      iconSize: _resolveIconSize(context),
       platformViewBackdrop: widget.platformViewBackdrop,
       searchConfig: searchable ? widget.searchConfig : null,
       // An active bar that keeps its search pill compact is minimized rather
@@ -1391,7 +1540,7 @@ class _GlassTabBarState extends State<GlassTabBar> {
       barHeight: widget.barHeight,
       barBorderRadius: widget.barBorderRadius,
       tabPadding: widget.tabPadding,
-      iconLabelSpacing: widget.iconLabelSpacing,
+      iconLabelSpacing: _resolveIconLabelSpacing(context),
       enableBlend: widget.enableBlend,
       blendAmount: widget.blendAmount,
       settings: widget.settings,
@@ -1399,13 +1548,15 @@ class _GlassTabBarState extends State<GlassTabBar> {
       indicatorColor: widget.indicatorColor,
       indicatorSettings: widget.indicatorSettings,
       indicatorPinchStrength: widget.indicatorPinchStrength,
+      indicatorJelly: widget.indicatorJelly,
+      indicatorLens: widget.indicatorLens ?? IndicatorLensOptics.native,
       selectedIconColor: widget.selectedIconColor,
       unselectedIconColor: widget.unselectedIconColor,
       selectedLabelColor: widget.selectedLabelColor,
       unselectedLabelColor: widget.unselectedLabelColor,
       selectedLabelStyle: widget.selectedLabelStyle,
       unselectedLabelStyle: widget.unselectedLabelStyle,
-      iconSize: widget.iconSize,
+      iconSize: _resolveIconSize(context),
       labelFontSize: widget.labelFontSize,
       textStyle: widget.textStyle,
       glowDuration: widget.glowDuration,
@@ -1414,13 +1565,13 @@ class _GlassTabBarState extends State<GlassTabBar> {
       glowOpacity: widget.glowOpacity,
       quality: widget.quality,
       backgroundQuality: widget.backgroundQuality,
-      magnification: widget.magnification,
+      magnification: _resolveMagnification(context),
       innerBlur: widget.innerBlur,
       maskingQuality: widget.maskingQuality,
       backgroundKey: widget.backgroundKey,
       tabWidth: widget.tabWidth,
       indicatorBorderRadius: widget.indicatorBorderRadius,
-      indicatorExpansion: widget.indicatorExpansion,
+      indicatorExpansion: _resolveIndicatorExpansion(context),
       interactionGlowColor: widget.interactionGlowColor,
       interactionGlowRadius: widget.interactionGlowRadius,
       interactionBehavior: widget.interactionBehavior,
@@ -1450,7 +1601,7 @@ class _GlassTabBarState extends State<GlassTabBar> {
       barHeight: widget.barHeight,
       barBorderRadius: widget.barBorderRadius,
       tabPadding: widget.tabPadding,
-      iconLabelSpacing: widget.iconLabelSpacing,
+      iconLabelSpacing: _resolveIconLabelSpacing(context),
       enableBlend: widget.enableBlend,
       blendAmount: widget.blendAmount,
       settings: widget.settings,
@@ -1458,13 +1609,15 @@ class _GlassTabBarState extends State<GlassTabBar> {
       indicatorColor: widget.indicatorColor,
       indicatorSettings: widget.indicatorSettings,
       indicatorPinchStrength: widget.indicatorPinchStrength,
+      indicatorJelly: widget.indicatorJelly,
+      indicatorLens: widget.indicatorLens ?? IndicatorLensOptics.native,
       selectedIconColor: widget.selectedIconColor,
       unselectedIconColor: widget.unselectedIconColor,
       selectedLabelColor: widget.selectedLabelColor,
       unselectedLabelColor: widget.unselectedLabelColor,
       selectedLabelStyle: widget.selectedLabelStyle,
       unselectedLabelStyle: widget.unselectedLabelStyle,
-      iconSize: widget.iconSize,
+      iconSize: _resolveIconSize(context),
       labelFontSize: widget.labelFontSize,
       textStyle: widget.textStyle,
       glowDuration: widget.glowDuration,
@@ -1473,13 +1626,13 @@ class _GlassTabBarState extends State<GlassTabBar> {
       glowOpacity: widget.glowOpacity,
       quality: widget.quality,
       backgroundQuality: widget.backgroundQuality,
-      magnification: widget.magnification,
+      magnification: _resolveMagnification(context),
       innerBlur: widget.innerBlur,
       maskingQuality: widget.maskingQuality,
       backgroundKey: widget.backgroundKey,
       tabWidth: widget.tabWidth,
       indicatorBorderRadius: widget.indicatorBorderRadius,
-      indicatorExpansion: widget.indicatorExpansion,
+      indicatorExpansion: _resolveIndicatorExpansion(context),
       interactionGlowColor: widget.interactionGlowColor,
       interactionGlowRadius: widget.interactionGlowRadius,
       interactionBehavior: widget.interactionBehavior,
@@ -1537,7 +1690,7 @@ class _GlassTabBarState extends State<GlassTabBar> {
       searchBarHeight: widget.searchBarHeight,
       barBorderRadius: widget.barBorderRadius,
       tabPadding: widget.tabPadding,
-      iconLabelSpacing: widget.iconLabelSpacing,
+      iconLabelSpacing: _resolveIconLabelSpacing(context),
       enableBlend: widget.enableBlend,
       blendAmount: widget.blendAmount,
       settings: widget.settings,
@@ -1545,13 +1698,15 @@ class _GlassTabBarState extends State<GlassTabBar> {
       indicatorColor: widget.indicatorColor,
       indicatorSettings: widget.indicatorSettings,
       indicatorPinchStrength: widget.indicatorPinchStrength,
+      indicatorJelly: widget.indicatorJelly,
+      indicatorLens: widget.indicatorLens ?? IndicatorLensOptics.native,
       selectedIconColor: widget.selectedIconColor,
       unselectedIconColor: widget.unselectedIconColor,
       selectedLabelColor: widget.selectedLabelColor,
       unselectedLabelColor: widget.unselectedLabelColor,
       selectedLabelStyle: widget.selectedLabelStyle,
       unselectedLabelStyle: widget.unselectedLabelStyle,
-      iconSize: widget.iconSize,
+      iconSize: _resolveIconSize(context),
       labelFontSize: widget.labelFontSize,
       textStyle: widget.textStyle,
       glowDuration: widget.glowDuration,
@@ -1564,7 +1719,7 @@ class _GlassTabBarState extends State<GlassTabBar> {
       interactionGlowRadius: widget.interactionGlowRadius,
       quality: widget.quality,
       backgroundQuality: widget.backgroundQuality,
-      magnification: widget.magnification,
+      magnification: _resolveMagnification(context),
       innerBlur: widget.innerBlur,
       platformViewBackdrop: widget.platformViewBackdrop,
       passthroughOverPlatformView: widget.passthroughOverPlatformView,
@@ -1574,7 +1729,7 @@ class _GlassTabBarState extends State<GlassTabBar> {
       tabPillAnchor: widget.tabPillAnchor,
       tabWidth: widget.tabWidth,
       indicatorBorderRadius: widget.indicatorBorderRadius,
-      indicatorExpansion: widget.indicatorExpansion,
+      indicatorExpansion: _resolveIndicatorExpansion(context),
       onBarTap: widget.onBarTap,
       whitenAtBottom: widget.whitenAtBottom,
       whitenBottomThreshold: widget.whitenBottomThreshold,
@@ -1614,7 +1769,7 @@ class GlassTabBarTrailingButton {
     this.enabled = true,
   })  : menuItems = null,
         menuAlignment = null,
-        menuWidth = 200,
+        menuWidth = 250,
         menuHeight = null;
 
   /// Opens a [GlassMenu] pull-down when the trailing pill is tapped.
@@ -1635,7 +1790,7 @@ class GlassTabBarTrailingButton {
     this.label,
     this.enabled = true,
     this.menuAlignment,
-    this.menuWidth = 200,
+    this.menuWidth = 250,
     this.menuHeight,
   }) : onTap = _noOp;
 
@@ -1856,6 +2011,7 @@ class GlassTab {
     this.activeIcon,
     this.label,
     this.semanticLabel,
+    this.semanticsIdentifier,
     this.glowColor,
     this.thickness,
   }) : assert(
@@ -1884,6 +2040,16 @@ class GlassTab {
 
   /// Semantic label for accessibility.
   final String? semanticLabel;
+
+  /// A stable identifier for this tab's semantics node, for UI test
+  /// automation (an Android `resource-id`, an iOS `accessibilityIdentifier`).
+  ///
+  /// Sets `Semantics.identifier` on the tab's own [Semantics] node, the one
+  /// that carries its label, selected state and tap action. Screen readers
+  /// never announce it, so it does not need to be localized.
+  ///
+  /// If null, the tab's semantics are unchanged.
+  final String? semanticsIdentifier;
 
   /// Color of the animated glow effect when this tab is selected.
   ///

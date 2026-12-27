@@ -1,23 +1,32 @@
-import 'dart:async' show scheduleMicrotask;
+import 'dart:async' show Timer, scheduleMicrotask;
 import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import '../../src/utils/glass_localizations.dart';
+import '../../src/widgets/surfaces/shell_chrome_barrier.dart';
 import '../../utils/glass_morph_controller.dart';
+import '../../utils/indicator_lens.dart';
+import '../../utils/liquid_morph_physics.dart';
+import '../../src/renderer/glass_backdrop_group.dart';
 import '../../src/renderer/liquid_glass_renderer.dart';
+import '../../src/widgets/surfaces/lens_content_warp.dart';
 import '../../src/widgets/surfaces/vertical_bar_presentation.dart';
 
 import '../../constants/glass_defaults.dart';
 import '../../types/glass_quality.dart';
+import '../../types/glass_style.dart';
 import '../containers/glass_container.dart';
 import '../shared/adaptive_liquid_glass_layer.dart';
-import '../shared/inherited_liquid_glass.dart';
 import 'glass_menu_item.dart';
 import '../../theme/glass_theme_helpers.dart';
 import '../../theme/glass_theme.dart';
 import '../shared/glass_accessibility_scope.dart';
+import '../../src/widgets/overlays/glass_menu_scope.dart';
+import '../../src/widgets/overlays/overlay_escape_scope.dart';
+import '../../src/widgets/overlays/overlay_scroll_boundary.dart';
+import '../../src/widgets/overlays/overlay_semantics_host.dart';
 
 part 'shared/glass_menu_internal.dart';
 
@@ -75,7 +84,7 @@ enum GlassMenuAlignment {
 /// - **Seamless crossfade**: Button only appears at final 5% to preserve morph illusion
 /// - **Dimension interpolation**: Width, height, and border radius morph smoothly
 /// - **Position aware**: Menu expands from button position
-/// - **Settings inheritance**: Inherits parent layer settings like GlassCard (thin rim by default)
+/// - **Settings inheritance**: Inherits parent layer settings like GlassContainer.card (thin rim by default)
 /// - **No button animation**: Trigger button remains static, only shape morphs
 class GlassMenu extends StatefulWidget {
   /// The widget that triggers the menu.
@@ -94,6 +103,13 @@ class GlassMenu extends StatefulWidget {
   /// this matters most for an icon. Not used with [triggerBuilder], whose
   /// widget carries its own semantics.
   final String? semanticLabel;
+
+  /// What screen readers call the open menu panel.
+  ///
+  /// The open panel is a named route scope, like a Cupertino dialog: screen
+  /// readers announce this name when the menu opens. Pass a localized string;
+  /// the default is the English "Menu".
+  final String? menuSemanticLabel;
 
   /// A builder for the trigger widget that provides access to the menu toggle callback.
   ///
@@ -200,6 +216,23 @@ class GlassMenu extends StatefulWidget {
 
   /// Custom color for the menu selection background.
   final Color selectionColor;
+
+  /// A flat fill for the menu panel and its submenu cards, drawn instead of
+  /// glass when set.
+  ///
+  /// Meant for Reduce Transparency: pass an opaque color (for example the
+  /// app's menu background) while the setting is on, and `null` otherwise.
+  /// The package's own Reduce Transparency fallback frosts the glass but
+  /// keeps it partly see-through, so a menu over busy content can stay hard
+  /// to read. The open/close morph and the trigger ghost stay glass.
+  final Color? opaqueColor;
+
+  /// An outline drawn along the inside edge of the menu panel and its
+  /// submenu cards, over glass or [opaqueColor].
+  ///
+  /// Meant for Increase Contrast, where iOS outlines menus: pass a side while
+  /// the setting is on, and `null` (the default, no outline) otherwise.
+  final BorderSide? border;
 
   /// Optional fixed height for the menu.
   ///
@@ -324,6 +357,14 @@ class GlassMenu extends StatefulWidget {
   /// [GlassMenuController.setFollowOffset].
   final void Function(int depth, double height)? onLevelChanged;
 
+  /// Whether to render the menu in the root [Overlay] instead of the nearest
+  /// enclosing [Overlay].
+  ///
+  /// Set to `true` when the trigger lives inside a nested [Navigator] or
+  /// clipped pane so the menu can expand above outer chrome. Defaults to
+  /// `false`.
+  final bool useRootOverlay;
+
   /// Creates a liquid glass menu.
   const GlassMenu({
     super.key,
@@ -332,7 +373,7 @@ class GlassMenu extends StatefulWidget {
     required this.items,
     this.menuAlignment,
     this.autoAdjustToScreen = false,
-    this.menuWidth = 200,
+    this.menuWidth = 250,
     this.menuBorderRadius = 32.0,
     this.itemBorderRadius = 24.0,
     this.settings,
@@ -349,6 +390,8 @@ class GlassMenu extends StatefulWidget {
     this.maxStackHeight,
     this.menuPadding = EdgeInsets.zero,
     this.selectionColor = const Color(0x3DFFFFFF),
+    this.opaqueColor,
+    this.border,
     this.enableInteractionGlow = true,
     this.glowOnTapOnly = false,
     this.glowColor,
@@ -363,7 +406,9 @@ class GlassMenu extends StatefulWidget {
     this.enableContinuousSwipe = false,
     this.continuousSwipeSlop = 10.0,
     this.semanticLabel,
+    this.menuSemanticLabel,
     this.onLevelChanged,
+    this.useRootOverlay = false,
   })  : assert(maxStackHeight == null || maxStackHeight > 0),
         assert(trigger != null || triggerBuilder != null,
             'Either trigger or triggerBuilder must be provided');

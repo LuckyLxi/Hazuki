@@ -32,6 +32,7 @@ void main() {
     final geometryKey = GlobalKey();
     late StateSetter update;
     var offset = Offset.zero;
+    var scale = const Offset(1, 1);
     var shapeOffset = 0.0;
     var shapeTranslation = Offset.zero;
     var groupTranslation = Offset.zero;
@@ -42,8 +43,9 @@ void main() {
         update = setState;
         return Align(
           alignment: Alignment.topLeft,
-          child: Transform.translate(
-            offset: offset,
+          child: Transform(
+            transform: Matrix4.diagonal3Values(scale.dx, scale.dy, 1)
+              ..setTranslationRaw(offset.dx, offset.dy, 0),
             child: RepaintBoundary(
               child: _LayerProbe(
                 key: layerKey,
@@ -90,6 +92,19 @@ void main() {
       await tester.pump();
       expect(identical(layer.matte, restingMatte), isTrue,
           reason: 'a translation must not allocate another GPU matte');
+    }
+
+    // The picker moves and shrinks its whole layer, not the shape inside it.
+    for (final factor in [0.8, 0.5, 0.1, 1.0]) {
+      update(() {
+        scale = Offset(factor, factor * factor);
+        offset = Offset(50 * factor, 80 * factor);
+      });
+      await tester.pump();
+      await tester.pump();
+      expect(layer.matte, same(restingMatte));
+      expect(layer.matteTransform.getTranslation().x, offset.dx);
+      expect(layer.matteTransform.storage[5], scale.dy);
     }
 
     update(() => shapeOffset = 12);

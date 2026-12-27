@@ -93,8 +93,13 @@ void main() {
           expect(glassSurfaces.length, greaterThanOrEqualTo(3));
           for (final surface in glassSurfaces) {
             expect(
-              surface.settings!.glassColor,
-              theme.colorScheme.surfaceContainer.withValues(alpha: 0.16),
+              surface.settings,
+              (themeMode == ThemeMode.dark
+                      ? LiquidGlassSettings.ios27Dark
+                      : LiquidGlassSettings.ios27Light)
+                  .copyWith(
+                    maxOpticalSize: HazukiLiquidGlass.navigationControlHeight,
+                  ),
             );
           }
         } else {

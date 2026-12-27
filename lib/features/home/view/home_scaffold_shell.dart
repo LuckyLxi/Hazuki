@@ -92,7 +92,7 @@ class HomeScaffoldShell extends StatefulWidget {
   final Widget favoriteChild;
   final FavoriteAppBarActionsState favoriteAppBarActions;
   final SourcePluginGateway? sourcePlugins;
-  final bool showFavoriteBackToTop;
+  final ValueListenable<bool> showFavoriteBackToTop;
   final bool isLogged;
   final bool profileLoading;
   final String? avatarUrl;
@@ -138,6 +138,7 @@ class HomeScaffoldShell extends StatefulWidget {
 class _HomeScaffoldShellState extends State<HomeScaffoldShell>
     with TickerProviderStateMixin {
   final _sourceSwitchDialogOpen = ValueNotifier(false);
+  bool _sourceSwitchInFlight = false;
   final _sourceSwitchButtonKey = GlobalKey();
   final _homeContentAnimating = ValueNotifier(false);
   // 内容区与应用栏共享同一道切口过渡。
@@ -182,12 +183,9 @@ class _HomeScaffoldShellState extends State<HomeScaffoldShell>
   Future<void> _showSourceSwitchWithMorph(
     FavoriteFoldersMorphOrigin origin,
   ) async {
-    if (_sourceSwitchDialogOpen.value) return;
-    _sourceSwitchDialogOpen.value = true;
-    var buttonRestored = false;
+    if (_sourceSwitchInFlight) return;
+    _sourceSwitchInFlight = true;
     void restoreButton() {
-      if (buttonRestored) return;
-      buttonRestored = true;
       if (mounted) _sourceSwitchDialogOpen.value = false;
     }
 
@@ -197,15 +195,16 @@ class _HomeScaffoldShellState extends State<HomeScaffoldShell>
         sourceService: widget.sourceSwitchService!,
         onSourceSwitched: widget.onSourceSwitched,
         morphOrigin: origin,
+        onDialogOpening: () => _sourceSwitchDialogOpen.value = true,
         onDialogClosed: restoreButton,
       );
     } finally {
+      _sourceSwitchInFlight = false;
       restoreButton();
     }
   }
 
-  bool _showDiscoverBackToTop = false;
-  VoidCallback? _onDiscoverBackToTopPressed;
+  final _discoverBackToTop = ValueNotifier<VoidCallback?>(null);
   static const _profileDrawerDuration = Duration(milliseconds: 210);
   static const _profileDrawerReverseDuration = Duration(milliseconds: 160);
   late final AnimationController _profileDrawerController = AnimationController(
@@ -253,6 +252,7 @@ class _HomeScaffoldShellState extends State<HomeScaffoldShell>
   @override
   void dispose() {
     _sourceSwitchDialogOpen.dispose();
+    _discoverBackToTop.dispose();
     _tabTransition.dispose();
     _homeContentAnimating.dispose();
     _profileDrawerController.dispose();
@@ -288,10 +288,9 @@ class _HomeScaffoldShellState extends State<HomeScaffoldShell>
       onTransitionChanged: _setHomeContentAnimating,
       discoverChild: NotificationListener<DiscoverBackToTopNotification>(
         onNotification: (notification) {
-          setState(() {
-            _showDiscoverBackToTop = notification.visible;
-            _onDiscoverBackToTopPressed = notification.onPressed;
-          });
+          _discoverBackToTop.value = notification.visible
+              ? notification.onPressed
+              : null;
           return true;
         },
         child: widget.discoverChild,
@@ -597,19 +596,24 @@ class _HomeScaffoldShellState extends State<HomeScaffoldShell>
             );
             final navigationContent = RepaintBoundary(
               key: const ValueKey('home-bottom-navigation-repaint-boundary'),
-              child: HomeBottomNavigation(
-                currentIndex: currentIndex,
-                onDestinationSelected: onDestinationSelected,
-                discoverLabel: l10n(context).homeTabDiscover,
-                favoriteLabel: l10n(context).homeTabFavorite,
-                backToTopLabel: l10n(context).favoriteBackToTop,
-                layoutScale: navigationScale,
-                showBackToTop: currentIndex == 0
-                    ? _showDiscoverBackToTop
-                    : currentIndex == 1 && widget.showFavoriteBackToTop,
-                onBackToTopPressed: currentIndex == 0
-                    ? _onDiscoverBackToTopPressed
-                    : widget.onFavoriteBackToTopPressed,
+              child: ListenableBuilder(
+                listenable: currentIndex == 0
+                    ? _discoverBackToTop
+                    : widget.showFavoriteBackToTop,
+                builder: (context, _) => HomeBottomNavigation(
+                  currentIndex: currentIndex,
+                  onDestinationSelected: onDestinationSelected,
+                  discoverLabel: l10n(context).homeTabDiscover,
+                  favoriteLabel: l10n(context).homeTabFavorite,
+                  backToTopLabel: l10n(context).favoriteBackToTop,
+                  layoutScale: navigationScale,
+                  showBackToTop: currentIndex == 0
+                      ? _discoverBackToTop.value != null
+                      : currentIndex == 1 && widget.showFavoriteBackToTop.value,
+                  onBackToTopPressed: currentIndex == 0
+                      ? _discoverBackToTop.value
+                      : widget.onFavoriteBackToTopPressed,
+                ),
               ),
             );
             return HazukiLiquidGlass.isAvailable

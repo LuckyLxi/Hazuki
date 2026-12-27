@@ -2,11 +2,14 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
 
+import '../../constants/glass_defaults.dart';
 import '../../src/renderer/liquid_glass_renderer.dart';
+import '../../src/widgets/surfaces/large_title_handover.dart';
 import '../../src/widgets/surfaces/vertical_bar_reservation.dart';
 import '../../src/widgets/surfaces/vertical_bar_title_row.dart';
 import '../../types/glass_quality.dart';
 import '../interactive/glass_button.dart';
+import '../shared/glass_accessibility_scope.dart';
 import '../shared/glass_isolation_scope.dart';
 import 'glass_app_bar.dart';
 import 'glass_vertical_bar.dart';
@@ -192,6 +195,7 @@ class GlassLargeTitleController extends ChangeNotifier {
     _rawScrollOffset = offset;
     _collapseProgress = newTitleProgress;
     _searchBarCollapseProgress = newSearchProgress;
+    updateLargeTitleInlineVisible(this, newTitleProgress);
 
     if (changed) notifyListeners();
   }
@@ -225,6 +229,11 @@ class GlassLargeTitleController extends ChangeNotifier {
 /// - **Fade curve:** `Curves.easeIn` on title, `Curves.easeIn` on search bar.
 /// - **Overscroll stretch:** Title scales up slightly on rubber-band pull,
 ///   matching iOS 26's `UINavigationBar` large-title elastic stretch.
+/// - **Accessibility:** The title is a level-1 heading, so VoiceOver's
+///   headings rotor finds it, and it wraps at large text sizes rather than
+///   being cut off. Halfway through the collapse, as the bar title of a
+///   [GlassAppBar] sharing the [controller] starts to fade in, the large title
+///   leaves the semantics tree, so the title is read once, from the bar.
 /// - **Self-measuring:** Reports rendered heights to the controller after
 ///   first layout — correct collapse timing under all Dynamic Type settings.
 /// - **iPhone Duo:** In the vertical bar strip ([GlassVerticalBar]) the title
@@ -351,11 +360,15 @@ class GlassLargeTitle extends StatefulWidget {
   State<GlassLargeTitle> createState() => _GlassTitleSliverState();
 }
 
-class _GlassTitleSliverState extends State<GlassLargeTitle> {
+class _GlassTitleSliverState extends State<GlassLargeTitle>
+    with SingleTickerProviderStateMixin {
   // GlobalKeys for self-measuring both the title row and the search bar.
   final _titleKey = GlobalKey();
   final _searchBarKey = GlobalKey();
   bool _pendingMeasure = false;
+
+  late bool _inlineVisible;
+  late final AnimationController _handoverFade;
 
   /// Height of the search field the strip's magnifier opens, and of its ✕.
   static const double _stripSearchHeight =
@@ -384,6 +397,15 @@ class _GlassTitleSliverState extends State<GlassLargeTitle> {
   @override
   void initState() {
     super.initState();
+    _inlineVisible = isLargeTitleInlineVisible(
+      widget.controller,
+      widget.controller.collapseProgress,
+    );
+    _handoverFade = AnimationController(
+      vsync: this,
+      value: _inlineVisible ? 0.0 : 1.0,
+      duration: largeTitleHandoverFadeDuration,
+    );
     widget.controller.addListener(_onProgressChanged);
     _scheduleMeasure();
   }
@@ -394,6 +416,15 @@ class _GlassTitleSliverState extends State<GlassLargeTitle> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onProgressChanged);
       widget.controller.addListener(_onProgressChanged);
+      final next = isLargeTitleInlineVisible(
+        widget.controller,
+        widget.controller.collapseProgress,
+      );
+      if (next != _inlineVisible) {
+        _inlineVisible = next;
+        _handoverFade.stop();
+        _handoverFade.value = next ? 0.0 : 1.0;
+      }
       _scheduleMeasure();
     }
     if (oldWidget.fontSize != widget.fontSize ||
@@ -403,9 +434,12 @@ class _GlassTitleSliverState extends State<GlassLargeTitle> {
     }
   }
 
+  bool _reduceMotion = false;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _reduceMotion = GlassAccessibilityData.of(context).reduceMotion;
     final bar = GlassVerticalBar.maybeOf(context);
     if (bar == _bar) return;
     // Moving in or out of the strip changes what the collapse measures, and
@@ -425,12 +459,33 @@ class _GlassTitleSliverState extends State<GlassLargeTitle> {
   @override
   void dispose() {
     widget.controller.removeListener(_onProgressChanged);
+    _handoverFade.dispose();
     _stripFieldScope.dispose();
     super.dispose();
   }
 
   void _onProgressChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final next = isLargeTitleInlineVisible(
+      widget.controller,
+      widget.controller.collapseProgress,
+    );
+    if (next != _inlineVisible) {
+      _inlineVisible = next;
+      if (_bar != null) {
+        _handoverFade.stop();
+        _handoverFade.value = next ? 0.0 : 1.0;
+      } else {
+        _handoverFade.animateTo(
+          next ? 0.0 : 1.0,
+          duration: _reduceMotion
+              ? GlassDefaults.animationDurationFast
+              : largeTitleHandoverFadeDuration,
+          curve: _reduceMotion ? Curves.easeOut : Curves.easeInOut,
+        );
+      }
+    }
+    setState(() {});
   }
 
   void _scheduleMeasure() {
@@ -626,29 +681,53 @@ class _GlassTitleSliverState extends State<GlassLargeTitle> {
             Padding(
               key: _titleKey,
               padding: widget.padding,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.text,
-                      style: TextStyle(
-                        fontSize: widget.fontSize,
-                        fontWeight: widget.fontWeight,
-                        letterSpacing: widget.letterSpacing,
-                        color: effectiveColor.withValues(alpha: titleFadeOut),
-                        height: 1.1,
+              child: AnimatedBuilder(
+                animation: _handoverFade,
+                child: widget.trailing,
+                builder: (context, trailingChild) {
+                  final effectiveAlpha =
+                      (titleFadeOut * _handoverFade.value).clamp(0.0, 1.0);
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        // The page's heading, as UIKit's large title is. Once the
+                        // bar title starts to fade in, the bar's title is the one
+                        // read, so a screen reader neither reads the title twice
+                        // nor stops on it after it has faded out behind the bar.
+                        child: ExcludeSemantics(
+                          excluding: isLargeTitleInlineVisible(
+                            widget.controller,
+                            progress,
+                          ),
+                          child: Semantics(
+                            header: true,
+                            headingLevel: 1,
+                            child: Text(
+                              widget.text,
+                              style: TextStyle(
+                                fontSize: widget.fontSize,
+                                fontWeight: widget.fontWeight,
+                                letterSpacing: widget.letterSpacing,
+                                color: effectiveColor.withValues(
+                                  alpha: effectiveColor.a * effectiveAlpha,
+                                ),
+                                height: 1.1,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  if (widget.trailing != null) ...[
-                    const SizedBox(width: 8),
-                    Opacity(
-                      opacity: titleFadeOut,
-                      child: widget.trailing,
-                    ),
-                  ],
-                ],
+                      if (trailingChild != null) ...[
+                        const SizedBox(width: 8),
+                        Opacity(
+                          opacity: effectiveAlpha,
+                          child: trailingChild,
+                        ),
+                      ],
+                    ],
+                  );
+                },
               ),
             ),
 

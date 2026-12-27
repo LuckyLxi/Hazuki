@@ -1,5 +1,6 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../engine/liquid_glass_settings.dart';
@@ -70,27 +71,43 @@ class GlassMaterializeScope extends InheritedWidget {
     return scope._transform(base);
   }
 
-  /// Applies the nearest scope's content channel around [child].
+  /// Applies the nearest scope's content channel around [child], optionally
+  /// folding an additional [opacity] multiplier (such as
+  /// `LiquidGlassSettings.visibility`) into the same [GlassControlledOpacity]
+  /// so nested opacity render objects never stack or stale ancestor clip
+  /// compositing bits.
   ///
-  /// Returns [child] untouched when no scope is present or the content
-  /// channel is itself at rest. It deliberately does *not* test
-  /// [glassProgress]: the two channels are staggered, so the glass reaches
-  /// 1.0 while the content is still sharpening. Gating this on the glass
-  /// dropped the blur in a single frame at that crossing — the icon snapped
-  /// between sharp and soft with the glass shell unchanged around it.
-  ///
-  /// The opacity and filter widgets are otherwise both always present, even
-  /// at a momentary sigma of zero, so the child's element tree keeps one
-  /// shape for the whole of a transition.
-  static Widget wrapContent(BuildContext context, Widget child) {
+  /// When no scope is present and [alwaysMountOpacity] is `false`, returns
+  /// [child] untouched whenever [opacity] is `>= 1.0`. Passing
+  /// `alwaysMountOpacity: true` keeps [GlassControlledOpacity] mounted at every
+  /// opacity (still pushing zero compositing layers at `0.0` and `1.0`) so
+  /// stateful children never remount when [opacity] animates across `1.0`.
+  /// When a scope is present, [GlassControlledOpacity] and [ImageFiltered] stay
+  /// mounted at every progress (`enabled: scope.contentSigma > 0.0`) for
+  /// constant element depth across `0.0 ↔ 1.0`.
+  static Widget wrapContent(
+    BuildContext context,
+    Widget child, {
+    double opacity = 1.0,
+    bool alwaysMountOpacity = false,
+  }) {
     final scope = maybeOf(context);
-    if (scope == null ||
-        (scope.contentOpacity >= 1.0 && scope.contentSigma <= 0.0)) {
-      return child;
+    final clampedOpacity = opacity.clamp(0.0, 1.0);
+    if (scope == null) {
+      if (!alwaysMountOpacity && clampedOpacity >= 1.0) {
+        return child;
+      }
+      return GlassControlledOpacity(
+        opacity: clampedOpacity,
+        child: child,
+      );
     }
-    return Opacity(
-      opacity: scope.contentOpacity.clamp(0.0, 1.0),
+    final combinedOpacity =
+        (clampedOpacity * scope.contentOpacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    return GlassControlledOpacity(
+      opacity: combinedOpacity,
       child: ImageFiltered(
+        enabled: scope.contentSigma > 0.0,
         imageFilter: ui.ImageFilter.blur(
           sigmaX: scope.contentSigma,
           sigmaY: scope.contentSigma,
@@ -116,4 +133,79 @@ class GlassMaterializeScope extends InheritedWidget {
       glassProgress != oldWidget.glassProgress ||
       contentOpacity != oldWidget.contentOpacity ||
       contentSigma != oldWidget.contentSigma;
+}
+
+/// An opacity wrapper that stays mounted across `0.0 ↔ 1.0` for stable child
+/// element identity, while setting `alwaysNeedsCompositing = false` (and thus
+/// `isRepaintBoundary = false`) at both `alpha == 0` and `alpha == 255` (`1.0`).
+///
+/// Subclasses Flutter's [RenderOpacity] (`rendering/proxy_box.dart`), which
+/// sets `alwaysNeedsCompositing => child != null && _alpha > 0` and keeps an
+/// [OpacityLayer] + repaint boundary alive even at `opacity == 1.0` — forcing
+/// `needsCompositing = true` on resting glass ancestors when `blur == 0` or
+/// shaders are unloaded. Overriding [RenderOpacity.alwaysNeedsCompositing]
+/// inherits all framework paint, layer-update, and semantics logic verbatim.
+class GlassControlledOpacity extends SingleChildRenderObjectWidget {
+  /// Creates an opacity wrapper that only requests compositing when fractional.
+  const GlassControlledOpacity({
+    required this.opacity,
+    required super.child,
+    super.key,
+  });
+
+  /// Target opacity, clamped to `[0.0, 1.0]`.
+  final double opacity;
+
+  @override
+  RenderOpacity createRenderObject(BuildContext context) =>
+      _RenderGlassControlledOpacity(opacity: opacity.clamp(0.0, 1.0));
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant RenderOpacity renderObject,
+  ) {
+    renderObject.opacity = opacity.clamp(0.0, 1.0);
+  }
+}
+
+class _RenderGlassControlledOpacity extends RenderOpacity {
+  _RenderGlassControlledOpacity({required super.opacity});
+
+  @override
+  bool get alwaysNeedsCompositing =>
+      super.alwaysNeedsCompositing &&
+      ui.Color.getAlphaFromOpacity(opacity) < 255;
+
+  @override
+  set opacity(double value) {
+    final bool didNeedCompositing = alwaysNeedsCompositing;
+    super.opacity = value;
+    // Flutter's RenderObject.markNeedsCompositingBitsUpdate skips notifying
+    // ancestors when both `_wasRepaintBoundary` and `isRepaintBoundary` are
+    // true. If this node dropped to non-boundary (alpha == 0 or 255) while
+    // an ancestor skipped painting it (e.g. an outer Opacity(0.0) during a
+    // menu morph), `_wasRepaintBoundary` stays stale `true`, so flipping back
+    // to fractional alpha would leave ancestor clips with
+    // `needsCompositing == false` while this node pushes an OpacityLayer.
+    if (!didNeedCompositing && alwaysNeedsCompositing) {
+      _propagateCompositingBitsToParent();
+    }
+  }
+
+  @override
+  set child(RenderBox? value) {
+    final bool didNeedCompositing = alwaysNeedsCompositing;
+    super.child = value;
+    if (!didNeedCompositing && alwaysNeedsCompositing) {
+      _propagateCompositingBitsToParent();
+    }
+  }
+
+  void _propagateCompositingBitsToParent() {
+    final RenderObject? p = parent;
+    if (p != null && !p.isRepaintBoundary) {
+      p.markNeedsCompositingBitsUpdate();
+    }
+  }
 }

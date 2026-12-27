@@ -100,6 +100,9 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
   _RenderFavoriteFoldersButtonMorph(this._configuration);
 
   FavoriteFoldersButtonMorph _configuration;
+  final _clipLayer = LayerHandle<ClipRRectLayer>();
+  final _transformLayer = LayerHandle<TransformLayer>();
+  final _opacityLayer = LayerHandle<OpacityLayer>();
   bool _reversing = false;
   double _reverseStartValue = 1;
   double _reverseStartProgress = 1;
@@ -142,15 +145,9 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
   void performLayout() {
     child?.layout(constraints, parentUsesSize: true);
     size = child?.size ?? constraints.smallest;
-    // Size the lens to the moving surface rather than stretching its shader.
-    // Only dimensions are needed during layout; ancestor paint transforms may
-    // not have their sizes yet, so defer global coordinate lookup until paint.
-    final surfaceSize = _resolveRect(
-      Offset.zero & _configuration.origin.rect.size,
-      Offset.zero & size,
-      _reverseStartRect,
-    ).size;
-    surface?.layout(BoxConstraints.tight(surfaceSize));
+    // Keep the glass geometry at the content's natural size. Resizing it on
+    // every tick forces the premium renderer to rasterize a new matte.
+    surface?.layout(BoxConstraints.tight(size));
   }
 
   static const _morphEnd = 0.6;
@@ -191,8 +188,15 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
     super.detach();
   }
 
+  @override
+  void dispose() {
+    _clipLayer.layer = null;
+    _transformLayer.layer = null;
+    _opacityLayer.layer = null;
+    super.dispose();
+  }
+
   void _handleTick() {
-    if (surface != null) markNeedsLayout();
     markNeedsPaint();
     markNeedsSemanticsUpdate();
   }
@@ -201,7 +205,7 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
     if (status == AnimationStatus.reverse && !_reversing) {
       // Capture the painted state so closing during expansion does not jump.
       _reverseStartRect = hasSize
-          ? _currentRect.shift(localToGlobal(Offset.zero))
+          ? _resolveRect(_sourceRect).shift(localToGlobal(Offset.zero))
           : null;
       _reverseStartProgress = _progress;
       _reverseStartValue = _configuration.animation.value;
@@ -228,10 +232,6 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
     );
     return _reversing ? _reverseStartProgress * (1 - morph) : morph;
   }
-
-  double get _shapeScale =>
-      _currentRect.width /
-      Rect.lerp(_sourceRect, Offset.zero & size, _progress)!.width;
 
   Rect get _sourceRect =>
       (_reversing ? _returnRect : _configuration.origin.rect).shift(
@@ -265,13 +265,11 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
     return Rect.lerp(start, target, Curves.easeOutCubic.transform(progress))!;
   }
 
-  Rect get _currentRect => _resolveRect(
-    _sourceRect,
-    Offset.zero & size,
-    _reverseStartRect?.shift(-localToGlobal(Offset.zero)),
-  );
-
-  Rect _resolveRect(Rect source, Rect dialog, Rect? reverseStartRect) {
+  Rect _resolveRect(Rect source) {
+    final dialog = Offset.zero & size;
+    final reverseStartRect = _reverseStartRect?.shift(
+      -localToGlobal(Offset.zero),
+    );
     final time = _reversing ? _reverseTime : _configuration.animation.value;
     final start = _reversing
         ? reverseStartRect ?? Rect.lerp(source, dialog, _reverseStartProgress)!
@@ -303,8 +301,7 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
     );
   }
 
-  Matrix4 get _childTransform {
-    final rect = _currentRect;
+  Matrix4 _childTransform(Rect rect) {
     return Matrix4.diagonal3Values(
       rect.width / size.width,
       rect.height / size.height,
@@ -322,12 +319,7 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
 
   @override
   void applyPaintTransform(RenderBox child, Matrix4 transform) {
-    if (child == surface) {
-      final rect = _currentRect;
-      transform.multiply(Matrix4.translationValues(rect.left, rect.top, 0));
-    } else {
-      transform.multiply(_childTransform);
-    }
+    transform.multiply(_childTransform(_resolveRect(_sourceRect)));
   }
 
   @override
@@ -341,11 +333,14 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
     if (child == null || size.isEmpty) return;
     final progress = _progress;
     final origin = _configuration.origin;
-    final rect = _currentRect;
+    final source = _sourceRect;
+    final rect = _resolveRect(source);
+    final shapeScale =
+        rect.width / Rect.lerp(source, Offset.zero & size, progress)!.width;
     final radius =
         (origin.borderRadius +
             (_configuration.borderRadius - origin.borderRadius) * progress) *
-        _shapeScale;
+        shapeScale;
     final shape = RRect.fromRectAndRadius(rect, Radius.circular(radius));
     final paintedShape = shape.shift(offset);
     final canvas = context.canvas;
@@ -359,16 +354,8 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
       paintedShape.shift(shadow.offset).inflate(shadow.spreadRadius),
       shadow.toPaint(),
     );
-    if (surface != null) {
-      context.pushClipRRect(
-        needsCompositing,
-        offset,
-        rect,
-        shape,
-        (context, offset) =>
-            context.paintChild(surface!, offset + rect.topLeft),
-      );
-    } else {
+    final glass = surface;
+    if (glass == null) {
       canvas.drawRRect(
         paintedShape,
         Paint()
@@ -384,22 +371,33 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
       0.8,
       curve: Curves.easeOutCubic,
     ).transform(progress);
-    if (contentOpacity > 0) {
-      context.pushClipRRect(
+    if (glass != null || contentOpacity > 0) {
+      _clipLayer.layer = context.pushClipRRect(
         needsCompositing,
         offset,
         rect,
         shape,
-        (context, offset) => context.pushTransform(
+        (context, offset) => _transformLayer.layer = context.pushTransform(
           needsCompositing,
           offset,
-          _childTransform,
-          (context, offset) => context.pushOpacity(
-            offset,
-            (contentOpacity * 255).round(),
-            (context, offset) => context.paintChild(child!, offset),
-          ),
+          _childTransform(rect),
+          (context, offset) {
+            if (glass != null) context.paintChild(glass, offset);
+            if (contentOpacity <= 0) return;
+            if (contentOpacity == 1) {
+              context.paintChild(child!, offset);
+            } else {
+              _opacityLayer.layer = context.pushOpacity(
+                offset,
+                (contentOpacity * 255).round(),
+                (context, offset) => context.paintChild(child!, offset),
+                oldLayer: _opacityLayer.layer,
+              );
+            }
+          },
+          oldLayer: _transformLayer.layer,
         ),
+        oldLayer: _clipLayer.layer,
       );
     }
     final foregroundCanvas = context.canvas;
@@ -423,7 +421,7 @@ class _RenderFavoriteFoldersButtonMorph extends RenderBox
           text: String.fromCharCode(origin.icon.codePoint),
           style: TextStyle(
             fontFamily: origin.icon.fontFamily,
-            fontSize: origin.iconSize * _shapeScale,
+            fontSize: origin.iconSize * shapeScale,
             color: origin.foregroundColor.withValues(alpha: iconOpacity),
           ),
         ),

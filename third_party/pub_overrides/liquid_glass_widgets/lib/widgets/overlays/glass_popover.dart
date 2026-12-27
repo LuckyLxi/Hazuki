@@ -1,24 +1,69 @@
 import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 import '../../src/utils/glass_localizations.dart';
+import '../../src/widgets/overlays/arrowed_popover_chrome.dart';
+import '../../src/widgets/overlays/arrowed_popover_layout.dart';
 import '../../utils/glass_morph_controller.dart';
+import '../../utils/liquid_morph_physics.dart';
+import '../../src/renderer/glass_backdrop_group.dart';
 import '../../src/renderer/liquid_glass_renderer.dart';
 import '../../src/widgets/surfaces/vertical_bar_presentation.dart';
 
 import '../../constants/glass_defaults.dart';
 import '../../types/glass_quality.dart';
 import '../containers/glass_container.dart';
-import '../shared/inherited_liquid_glass.dart';
+import '../shared/adaptive_liquid_glass_layer.dart';
 import 'glass_menu.dart' show GlassMenuAlignment;
 import '../../theme/glass_theme_helpers.dart';
 import '../../theme/glass_theme.dart';
 import '../shared/glass_accessibility_scope.dart';
+import '../../src/widgets/overlays/overlay_escape_scope.dart';
+import '../../src/widgets/overlays/overlay_scroll_boundary.dart';
+import '../../src/widgets/overlays/overlay_semantics_host.dart';
 
 part 'shared/glass_popover_internal.dart';
 
-/// A liquid glass popover that morphs from its trigger button.
+/// Which edge of an arrowed [GlassPopover] carries the directional glass
+/// pointer.
+///
+/// Mirrors SwiftUI's `.popover(arrowEdge:)` and UIKit's
+/// `UIPopoverArrowDirection`: the arrow protrudes from this edge of the popover
+/// toward the trigger, placing the popover on the opposite side of the trigger:
+///
+/// ```text
+///   GlassPopoverArrowEdge.bottom       GlassPopoverArrowEdge.top
+///   ┌──────────────────┐                  [ Trigger ]
+///   │   Popover body   │                       ▲
+///   └────────▼─────────┘               ┌───────┴─────────┐
+///        [ Trigger ]                   │  Popover body   │
+///                                      └─────────────────┘
+/// ```
+///
+/// [leading] and [trailing] resolve against the ambient [Directionality]
+/// (`left` / `right` in LTR, mirrored in RTL).
+enum GlassPopoverArrowEdge {
+  /// Arrow on the popover's top edge pointing up; popover sits below the
+  /// trigger.
+  top,
+
+  /// Arrow on the popover's bottom edge pointing down; popover sits above the
+  /// trigger.
+  bottom,
+
+  /// Arrow on the popover's leading edge (`left` in LTR, `right` in RTL);
+  /// popover sits on the trailing side of the trigger.
+  leading,
+
+  /// Arrow on the popover's trailing edge (`right` in LTR, `left` in RTL);
+  /// popover sits on the leading side of the trigger.
+  trailing,
+}
+
+/// A liquid glass popover that morphs from its trigger button or presents with
+/// an integral directional glass arrow (`showArrow: true`).
 ///
 /// [GlassPopover] implements the same iOS 26 liquid morph animation as
 /// [GlassMenu], but instead of presenting a list of menu items, it presents
@@ -102,12 +147,16 @@ class GlassPopover extends StatefulWidget {
     required this.contentBuilder,
     this.popoverWidth = 280,
     this.popoverHeight,
-    this.popoverBorderRadius = 24.0,
+    double? popoverBorderRadius,
     this.alignment,
+    this.showArrow = false,
+    this.arrowEdge,
     this.autoAdjustToScreen = true,
-    this.screenPadding = const EdgeInsets.all(12),
+    EdgeInsets? screenPadding,
     this.settings,
     this.quality,
+    this.morphSpeed = MorphSpeed.normal,
+    this.platformViewBackdrop = false,
     this.stretch = 0.3,
     this.interactionScale = 1.02,
     this.stretchResistance = 0.08,
@@ -124,11 +173,17 @@ class GlassPopover extends StatefulWidget {
     this.onClose,
     this.onOpen,
     this.barrierDismissible = true,
-    this.blurRampDuration = const Duration(milliseconds: 260),
+    Duration? blurRampDuration,
     this.blurRampCurve = Curves.easeOut,
     this.semanticLabel,
-  }) : assert(trigger != null || triggerBuilder != null,
-            'Either trigger or triggerBuilder must be provided');
+    this.controller,
+  })  : assert(trigger != null || triggerBuilder != null,
+            'Either trigger or triggerBuilder must be provided'),
+        popoverBorderRadius = popoverBorderRadius ?? (showArrow ? 32.0 : 24.0),
+        screenPadding = screenPadding ??
+            (showArrow ? const EdgeInsets.all(10) : const EdgeInsets.all(12)),
+        blurRampDuration = blurRampDuration ??
+            (showArrow ? Duration.zero : const Duration(milliseconds: 260));
 
   /// The widget that triggers the popover.
   ///
@@ -191,14 +246,50 @@ class GlassPopover extends StatefulWidget {
 
   /// Border radius of the expanded popover.
   ///
-  /// Defaults to 24.0.
+  /// Defaults to `24.0` for the trigger-morphing popover (`showArrow: false`)
+  /// and `32.0` when [showArrow] is `true` (matching live iOS 27
+  /// `UIPopoverPresentationController`).
   final double popoverBorderRadius;
 
   /// The alignment of the popover relative to the trigger.
   ///
-  /// If null or [GlassMenuAlignment.none], the popover auto-detects the best
-  /// alignment based on the trigger's screen position.
+  /// Used when [showArrow] is `false`. If null or [GlassMenuAlignment.none],
+  /// the popover auto-detects the best alignment based on the trigger's screen
+  /// position. When [showArrow] is `true`, placement is controlled by
+  /// [arrowEdge] instead.
   final GlassMenuAlignment? alignment;
+
+  /// Whether to present the popover in iOS 27 `UIPopoverPresentationController`
+  /// directional-arrow mode with an integral `13 pt` SDF-filleted glass
+  /// pointer.
+  ///
+  /// When `true`:
+  /// - The trigger remains visible while the popover scales and fades out of
+  ///   its arrow tip using iOS 27's calibrated popover springs.
+  /// - Auto-placement tries `above → below → right → left` when [arrowEdge] is
+  ///   `null`, pinning the arrow centre to the trigger centre (clamped inside
+  ///   the body's straight run).
+  /// - Defaults [popoverBorderRadius] to `32.0` and [screenPadding] to
+  ///   `EdgeInsets.all(10)`, with a soft wide popover shadow when no explicit
+  ///   `settings.shadow` is supplied.
+  ///
+  /// Defaults to `false` to preserve the existing trigger-morphing popover in
+  /// `1.x`.
+  final bool showArrow;
+
+  /// Preferred edge of the popover carrying the directional arrow when
+  /// [showArrow] is `true`.
+  ///
+  /// When `null` (the default), the popover automatically selects the best
+  /// placement in `above → below → right → left` priority order.
+  ///
+  /// When non-null and [autoAdjustToScreen] is `true`, this edge is honored
+  /// whenever it fits within safe bounds and automatically flips
+  /// (`preferred → opposite → cross-axis`) if constrained near a screen edge,
+  /// after rotation, or above a keyboard. Set [autoAdjustToScreen] to `false`
+  /// to strictly lock [arrowEdge] with no flipping or clamping. Ignored when
+  /// [showArrow] is `false`.
+  final GlassPopoverArrowEdge? arrowEdge;
 
   /// Whether to automatically adjust the popover position to keep it on screen.
   ///
@@ -208,12 +299,14 @@ class GlassPopover extends StatefulWidget {
   /// Minimum distance between the popover and screen edges.
   ///
   /// Only applies when [autoAdjustToScreen] is true.
-  /// Defaults to `EdgeInsets.all(12)`.
+  /// Defaults to `EdgeInsets.all(12)` when [showArrow] is `false`, or
+  /// `EdgeInsets.all(10)` when [showArrow] is `true` (matching live iOS 27
+  /// popover safe-area layout margins).
   final EdgeInsets screenPadding;
 
   /// Custom glass settings for the popover container.
   ///
-  /// If null, inherits from parent [InheritedLiquidGlass] or uses subtle
+  /// If null, inherits from parent [AdaptiveLiquidGlassLayer] or uses subtle
   /// overlay defaults.
   final LiquidGlassSettings? settings;
 
@@ -222,6 +315,19 @@ class GlassPopover extends StatefulWidget {
   /// If null, inherits from parent quality or defaults via
   /// [GlassThemeHelpers.resolveQuality].
   final GlassQuality? quality;
+
+  /// Speed profile of the liquid glass morph animation.
+  ///
+  /// Defaults to [MorphSpeed.normal], matching the calibrated iOS 27 open and
+  /// close spring profiles.
+  final MorphSpeed morphSpeed;
+
+  /// Whether the popover sits over a platform view (e.g. a native map or video
+  /// player) whose pixels Impeller's shader capture cannot read.
+  ///
+  /// When `true`, routes the glass surface to the live [BackdropFilter] path so
+  /// the platform view beneath is blurred cleanly. Defaults to `false`.
+  final bool platformViewBackdrop;
 
   /// Liquid stretch factor.
   ///
@@ -283,8 +389,8 @@ class GlassPopover extends StatefulWidget {
   /// Called when the popover begins closing.
   ///
   /// Fires immediately when a close is triggered — tap outside the barrier,
-  /// re-tapping the trigger, or calling the `close` callback — **before** the
-  /// close animation completes.
+  /// re-tapping the trigger, calling the `close` callback, or calling
+  /// [GlassPopoverController.close] — **before** the close animation completes.
   final VoidCallback? onClose;
 
   /// Called when the popover begins opening.
@@ -314,11 +420,14 @@ class GlassPopover extends StatefulWidget {
   /// delay) the transition is never visible as an on/off switch — the blur
   /// simply blooms in with the glass.
   ///
-  /// Defaults to `Duration(milliseconds: 260)` — about the window the liquid
-  /// morph itself settles in. Set to [Duration.zero] to disable the ramp and
-  /// render the blur at full strength from the first frame (the behaviour
-  /// prior to `0.21.7`). The ramp is also skipped automatically when the
-  /// platform "reduce motion" accessibility setting is active.
+  /// Defaults to `Duration(milliseconds: 260)` when [showArrow] is `false` —
+  /// about the window the liquid morph itself settles in — and [Duration.zero]
+  /// when [showArrow] is `true` so arrowed popovers match native iOS 27
+  /// SwiftUI/UIKit full-frost scale-and-fade presentation from frame 1 (pass an
+  /// explicit non-zero duration to opt into a blur ramp on arrowed popovers).
+  /// Set to [Duration.zero] to disable the ramp on non-arrowed popovers as
+  /// well. The ramp is also skipped automatically when the platform "reduce
+  /// motion" accessibility setting is active.
   final Duration blurRampDuration;
 
   /// The easing curve the blur ramp follows from `0` → full strength over
@@ -329,6 +438,57 @@ class GlassPopover extends StatefulWidget {
   /// [blurRampDuration] is [Duration.zero].
   final Curve blurRampCurve;
 
+  /// Opens and closes the popover from outside its trigger
+  /// ([GlassPopoverController.open] / [GlassPopoverController.close] /
+  /// [GlassPopoverController.toggle]) — the same seam `GlassMenu.controller`
+  /// gives a menu, for a popover whose host decides when it appears
+  /// (state-driven UI, a guided tour, a section opened from elsewhere).
+  ///
+  /// For a purely controller-driven anchor that should not intercept taps or
+  /// announce button semantics on its own, pass `triggerBuilder: (_, _) => anchor`
+  /// instead of [trigger].
+  ///
+  /// One controller drives one mounted [GlassPopover] at a time.
+  final GlassPopoverController? controller;
+
   @override
   State<GlassPopover> createState() => _GlassPopoverState();
+}
+
+/// Commands a [GlassPopover] to open, close, or toggle from outside its
+/// trigger.
+///
+/// [open] morphs from the trigger's current position exactly as a trigger tap
+/// does; [close] runs the rubber-band collapse and fires [GlassPopover.onClose].
+class GlassPopoverController {
+  _GlassPopoverState? _state;
+
+  void _attach(_GlassPopoverState state) => _state = state;
+
+  void _detach(_GlassPopoverState state) {
+    if (identical(_state, state)) _state = null;
+  }
+
+  /// Whether the popover's overlay is shown (open, or animating closed).
+  bool get isOpen => _state?._overlayController.isShowing ?? false;
+
+  /// Opens the popover, as a tap on its trigger does.
+  ///
+  /// Safe no-op if the popover is already open/opening, detached, or has not
+  /// yet been laid out (for mount-time opens, call from
+  /// `WidgetsBinding.instance.addPostFrameCallback`). When called while a close
+  /// morph is in progress, reverses cleanly back to open.
+  void open() => _state?._openPopover();
+
+  /// Closes the popover, as a tap outside it does.
+  ///
+  /// Safe no-op if the popover is already closed, closing, or detached.
+  void close() => _state?._closePopover();
+
+  /// Toggles the popover, matching a tap on its trigger.
+  ///
+  /// Unlike checking [isOpen] manually (which stays `true` until the close
+  /// animation finishes), [toggle] reverses cleanly back to open when called
+  /// mid-close.
+  void toggle() => _state?._togglePopover();
 }

@@ -10,8 +10,21 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart';
 import '../../constants/glass_defaults.dart';
 import '../../constants/glass_shadow.dart';
+import '../../theme/glass_theme.dart';
 import '../../types/glass_specular_sharpness.dart';
+import '../../types/glass_style.dart';
 import 'liquid_glass_render_scope.dart';
+
+/// Internal shader transport for the backdrop warp of the native tab-bar lens
+/// (see `IndicatorLensOptics`). Lengths are logical pixels; [displacement]
+/// and [aberration] are already scaled by the lift.
+typedef GlassLensWarp = ({
+  double displacement,
+  double bevel,
+  double ovalization,
+  double aberration,
+  double aberrationBand,
+});
 
 /// How a glass surface resolves the parts of its body that had nothing to
 /// sample.
@@ -141,7 +154,10 @@ class LiquidGlassSettings {
     this.platformViewFallbackColor,
     this.platformViewMode = PlatformViewGlassMode.fallbackColor,
     this.bodyMode = GlassBodyMode.adaptive,
-  }) : pinchStrength = 0.0;
+    this.sizeAdaptive = false,
+    this.maxOpticalSize,
+  })  : pinchStrength = 0.0,
+        lensWarp = null;
 
   /// Private constructor used exclusively by [copyWithPinch].
   ///
@@ -184,7 +200,10 @@ class LiquidGlassSettings {
     this.platformViewFallbackColor,
     this.platformViewMode = PlatformViewGlassMode.fallbackColor,
     this.bodyMode = GlassBodyMode.adaptive,
+    this.sizeAdaptive = false,
+    this.maxOpticalSize,
     required this.pinchStrength,
+    this.lensWarp,
   });
 
   /// Creates [LiquidGlassSettings] using Figma-inspired parameter names.
@@ -231,6 +250,169 @@ class LiquidGlassSettings {
           // shadowElevation and shadow use their defaults (1.0 / null)
         );
 
+  /// Classic `v1.x` surface preset in the light appearance.
+  static const LiquidGlassSettings classicLight = LiquidGlassSettings(
+    thickness: 12.0,
+    blur: 5.0,
+    glassColor: Color.fromRGBO(210, 220, 240, 0.12),
+    lightAngle: 2.356,
+    lightIntensity: 0.85,
+    ambientStrength: 0.15,
+    refractiveIndex: 1.2,
+    saturation: 1.2,
+    chromaticAberration: 0.02,
+  );
+
+  /// Classic `v1.x` surface preset in the dark appearance.
+  static const LiquidGlassSettings classicDark = LiquidGlassSettings(
+    thickness: 10.0,
+    blur: 4.0,
+    glassColor: Color.fromRGBO(255, 255, 255, 0.08),
+    lightAngle: 2.356,
+    lightIntensity: 0.7,
+    ambientStrength: 0.0,
+    refractiveIndex: 1.2,
+    saturation: 1.2,
+    chromaticAberration: 0.01,
+  );
+
+  /// Classic `v1.x` interactive indicator lens preset (`AnimatedGlassIndicator`).
+  static const LiquidGlassSettings classicIndicator = LiquidGlassSettings(
+    glassColor: Color.from(alpha: 0.0, red: 1, green: 1, blue: 1),
+    thickness: 20,
+    refractiveIndex: 1.10,
+    lightIntensity: GlassDefaults.lightIntensity,
+    chromaticAberration: 0.0,
+    lightAngle: GlassDefaults.lightAngle,
+    rimShade: 0.0,
+    rimShadeEnds: 0.0,
+    rimLight: 0.0,
+    lensModel: GlassLensModel.spherical,
+    blur: 0,
+  );
+
+  /// Classic `v1.x` tab bar platter preset ([GlassTabBar.bottom] and
+  /// [GlassTabBar.searchable]).
+  ///
+  /// Uses the package's original pre-calibration tab bar aesthetic (`thickness: 30`,
+  /// `blur: 3`, `refractiveIndex: 1.59`, `lightAngle: 0.75 * pi`).
+  static const LiquidGlassSettings classicTabBar = LiquidGlassSettings(
+    thickness: 30,
+    blur: 3,
+    chromaticAberration: 0.3,
+    lightIntensity: 0.6,
+    refractiveIndex: 1.59,
+    saturation: 0.7,
+    ambientStrength: 1,
+    lightAngle: 2.356194490192345, // 0.75 * pi
+    glassColor: Color(0x3DFFFFFF),
+  );
+
+  /// Resolves [classicLight] or [classicDark] for the ambient [GlassTheme]
+  /// brightness in [context].
+  static LiquidGlassSettings classic(BuildContext context) =>
+      GlassTheme.brightnessOf(context) == Brightness.dark
+          ? classicDark
+          : classicLight;
+
+  /// iOS 26.0 `glassEffect(.regular)` in the light appearance.
+  ///
+  /// Calibrated against the live iOS 26.0 simulator (`iPhone 17 Pro, iOS 26.0`):
+  /// crisp low-blur liquid glass (`frost: 3.0` ramping smoothly to `8.0` on
+  /// large platters, single-pass `frostOpacity: 1.0`, `frostWeight: 1.0`),
+  /// deep CoreAnimation spherical dome rim refraction (`-0.80 * h`), bright
+  /// luminous face (`faceBlack: 0.42..0.50`, `fill: +0.43`), and specular rim
+  /// with **no dark hairline border** (`rimShade: 0.0`).
+  static const LiquidGlassSettings ios26Light = LiquidGlassSettings(
+    glassColor: Color(0x9EFBFBFF),
+    saturation: 2.1,
+    blur: 0.6,
+    blurWeight: 0.8,
+    frost: 3.0,
+    frostOpacity: 1.0,
+    frostClamp: 0.44,
+    frostWeight: 1.0,
+    thickness: 32,
+    refractiveIndex: 1.24,
+    lensModel: GlassLensModel.paraxial,
+    lightAngle: 1.5707963267948966, // pi / 2: lit from the top
+    lightIntensity: 0,
+    fresnelStrength: 0,
+    chromaticAberration: 0,
+    edgeAbsorption: 0.02,
+    rimShade: 0,
+    rimLight: 1.0,
+    shadow: [
+      BoxShadow(color: Color(0x0F000000), blurRadius: 12, offset: Offset(0, 6)),
+    ],
+    sizeAdaptive: true,
+  );
+
+  /// iOS 26.0 `glassEffect(.regular)` in the dark appearance.
+  ///
+  /// Calibrated against the live iOS 26.0 simulator (`iPhone 17 Pro, iOS 26.0`):
+  /// crisp translucent smoked liquid glass (`frost: 3.0` ramping smoothly to
+  /// `8.0` on large platters, single-pass `frostOpacity: 1.0`,
+  /// `frostWeight: 1.0`), deep CoreAnimation spherical dome rim refraction
+  /// (`-0.80 * h`), `bodyShade: 0.0`, and crisp 135° directional + Fresnel
+  /// specular rim (`lightIntensity: 0.18`, `ambientStrength: 0.05`,
+  /// `fresnelStrength: 0.30`, `rimLight: 0.22`, `rimShade: 0.0`).
+  static const LiquidGlassSettings ios26Dark = LiquidGlassSettings(
+    glassColor: Color(0x19FFFFFF),
+    saturation: 1.4,
+    blur: 0.6,
+    blurWeight: 2.5,
+    frost: 3.0,
+    frostOpacity: 1.0,
+    frostClamp: -0.49,
+    frostWeight: 1.0,
+    thickness: 32,
+    refractiveIndex: 1.24,
+    lensModel: GlassLensModel.paraxial,
+    lightAngle: GlassDefaults.lightAngle,
+    lightIntensity: 0.18,
+    ambientStrength: 0.05,
+    fresnelStrength: 0.30,
+    chromaticAberration: 0,
+    edgeAbsorption: 0.035,
+    rimShade: 0,
+    rimShadeEnds: 0,
+    rimLight: 0.22,
+    bodyShade: 0.0,
+    shadowElevation: 0,
+    sizeAdaptive: true,
+  );
+
+  /// iOS 26.0 interactive indicator lens preset (`_UILiquidLensView` on iOS 26.0).
+  ///
+  /// Clear paraxial lens (`blur: 0, frost: 0`) with 135° directional + Fresnel
+  /// specular rim (`lightIntensity: 0.22`, `ambientStrength: 0.08`,
+  /// `fresnelStrength: 0.55`, `rimLight: 0.65`) and no dark `rimShade` outline
+  /// (`rimShade: 0.0`).
+  static const LiquidGlassSettings ios26Indicator = LiquidGlassSettings(
+    glassColor: Color.from(alpha: 0.0, red: 1, green: 1, blue: 1),
+    thickness: 28,
+    refractiveIndex: 1.17,
+    lensModel: GlassLensModel.paraxial,
+    lightIntensity: 0.22,
+    ambientStrength: 0.08,
+    fresnelStrength: 0.55,
+    saturation: 1.0,
+    chromaticAberration: 0.0,
+    lightAngle: GlassDefaults.lightAngle,
+    rimShade: 0.0,
+    rimShadeEnds: 0.0,
+    rimLight: 0.65,
+    blur: 0,
+  );
+
+  /// Resolves [ios26Light] or [ios26Dark] for the ambient [GlassTheme]
+  /// brightness in [context].
+  static LiquidGlassSettings ios26(BuildContext context) =>
+      GlassTheme.brightnessOf(context) == Brightness.dark
+          ? ios26Dark
+          : ios26Light;
+
   /// iOS 27 `glassEffect(.regular)` in the light appearance.
   ///
   /// Measured against the native control on the same screen: the body tint
@@ -239,14 +421,12 @@ class LiquidGlassSettings {
   /// [GlassLensModel.paraxial] rim band. Tuned for [GlassQuality.premium],
   /// which draws the full material. The standard path and web approximate it:
   /// the regular blur stands in for the [frost] and the specular highlight for
-  /// the [rimLight], while the [rimShade] outline, [bodyShade] and the paraxial
-  /// lens band are premium-only.
+  /// the [rimLight], while [bodyShade] and the paraxial lens band are
+  /// premium-only.
   ///
   /// ```dart
   /// GlassButton(
-  ///   settings: isDark
-  ///       ? LiquidGlassSettings.ios27Dark
-  ///       : LiquidGlassSettings.ios27Light,
+  ///   settings: LiquidGlassSettings.ios27(context),
   ///   quality: GlassQuality.premium,
   ///   ...
   /// )
@@ -256,8 +436,8 @@ class LiquidGlassSettings {
     saturation: 2.1,
     blur: 0.6,
     blurWeight: 0.8,
-    frost: 14,
-    frostOpacity: 0.73,
+    frost: 8,
+    frostOpacity: 0.5,
     frostClamp: 0.4,
     frostWeight: 2.0,
     thickness: 32,
@@ -269,10 +449,12 @@ class LiquidGlassSettings {
     chromaticAberration: 0,
     edgeAbsorption: 0.035,
     rimShade: 1,
+    rimShadeEnds: 0.3,
     rimLight: 1,
     shadow: [
-      BoxShadow(color: Color(0x04000000), blurRadius: 10, offset: Offset(0, 7)),
+      BoxShadow(color: Color(0x0A000000), blurRadius: 10, offset: Offset(0, 7)),
     ],
+    sizeAdaptive: true,
   );
 
   /// iOS 27 `glassEffect(.regular)` in the dark appearance; see
@@ -282,10 +464,10 @@ class LiquidGlassSettings {
     saturation: 1.4,
     blur: 0.6,
     blurWeight: 2.5,
-    frost: 14,
-    frostOpacity: 0.85,
+    frost: 8,
+    frostOpacity: 0.5,
     frostClamp: -0.45,
-    frostWeight: 0.5,
+    frostWeight: 1.0,
     thickness: 32,
     refractiveIndex: 1.24,
     lensModel: GlassLensModel.paraxial,
@@ -299,7 +481,97 @@ class LiquidGlassSettings {
     rimLight: 1.15,
     bodyShade: 0.28,
     shadowElevation: 0,
+    sizeAdaptive: true,
   );
+
+  /// iOS 27 interactive indicator lens preset (`_UILiquidLensView`).
+  ///
+  /// Clear paraxial lens (`blur: 0, frost: 0`) with top `rimShade` outline
+  /// (`rimShadeEnds: 0.56`) and inner specular `rimLight`.
+  static const LiquidGlassSettings ios27Indicator = LiquidGlassSettings(
+    glassColor: Color.from(alpha: 0.0, red: 1, green: 1, blue: 1),
+    thickness: 28,
+    refractiveIndex: 1.17,
+    lensModel: GlassLensModel.paraxial,
+    lightIntensity: 0.0,
+    ambientStrength: 0.0,
+    fresnelStrength: 0.0,
+    saturation: 1.0,
+    chromaticAberration: 0.0,
+    lightAngle: 1.5707963267948966, // pi / 2: lit from the top
+    rimShade: 1.0,
+    rimShadeEnds: 0.56,
+    rimLight: 1.0,
+    blur: 0,
+  );
+
+  /// Resolves [ios27Light] or [ios27Dark] for the ambient [GlassTheme]
+  /// brightness in [context].
+  static LiquidGlassSettings ios27(BuildContext context) =>
+      GlassTheme.brightnessOf(context) == Brightness.dark
+          ? ios27Dark
+          : ios27Light;
+
+  /// iOS 26 `UIGlassEffect.Style.clear` preset — low-frost crystal glass for
+  /// controls floating over rich photography, maps, or video.
+  ///
+  /// Uses a light blur (`1.8` pt), no frost veil or drop shadow, and crisp
+  /// paraxial rim refraction.
+  static const LiquidGlassSettings ios26Clear = LiquidGlassSettings(
+    glassColor: Color(0x00FFFFFF),
+    bodyMode: GlassBodyMode.clear,
+    saturation: 1.0,
+    blur: 1.8,
+    blurWeight: 1.0,
+    frost: 0,
+    thickness: 28,
+    refractiveIndex: 1.24,
+    lensModel: GlassLensModel.paraxial,
+    lightAngle: GlassDefaults.lightAngle,
+    lightIntensity: 0.18,
+    ambientStrength: 0.05,
+    fresnelStrength: 0.35,
+    chromaticAberration: 0,
+    edgeAbsorption: 0.0,
+    rimShade: 0,
+    rimLight: 0.65,
+    shadowElevation: 0,
+  );
+
+  /// iOS 27 `UIGlassEffect.Style.clear` preset — calibrated against live
+  /// iOS 27.0 `UIButton.Configuration.clearGlass()` and `.glassEffect(.clear)`
+  /// across both Light and Dark appearances (`blur: 0.75`, `saturation: 1.06`,
+  /// no frost veil or drop shadow, size-adaptive CoreAnimation dome edge
+  /// refraction, appearance-invariant additive face lift, symmetric `1 pt`
+  /// vertical specular rim, and crisp end-cap hairline).
+  static const LiquidGlassSettings ios27Clear = LiquidGlassSettings(
+    glassColor: Color(0x00FFFFFF),
+    bodyMode: GlassBodyMode.clear,
+    saturation: 1.06,
+    blur: 0.75,
+    blurWeight: 1.0,
+    frost: 0,
+    thickness: 40,
+    refractiveIndex: 1.28,
+    lensModel: GlassLensModel.paraxial,
+    lightAngle: 1.5707963267948966, // pi / 2: symmetric vertical specular lobes
+    lightIntensity: 0,
+    fresnelStrength: 0,
+    chromaticAberration: 0,
+    edgeAbsorption: 0.0,
+    rimShade: 0.96,
+    rimShadeEnds: 0.0,
+    rimLight: 1.0,
+    shadowElevation: 0,
+    sizeAdaptive: true,
+  );
+
+  /// Resolves [ios26Clear] or [ios27Clear] based on the ambient
+  /// [GlassThemeData.style] in [context].
+  static LiquidGlassSettings clear(BuildContext context) =>
+      GlassTheme.maybeOf(context)?.data.style == GlassStyle.ios26
+          ? ios26Clear
+          : ios27Clear;
 
   /// Retrieves the nearest [LiquidGlassSettings] from the widget tree.
   ///
@@ -377,9 +649,10 @@ class LiquidGlassSettings {
   ///
   /// This is the cloud of iOS 27 glass: a blur far wider than [blur] that a
   /// copy of the lightly blurred content still shows through, so text under
-  /// a control reads as pale ghosts rather than going out of focus. On a
-  /// 56 pt control it measures at about `frost: 14, frostOpacity: 0.73`,
-  /// with `blur: 0.6` barely softening the copy: the ghosts keep their
+  /// a control reads as pale ghosts rather than going out of focus. Measured
+  /// against live iOS 27 CoreAnimation `glassBackground` (`inputBlurFillBlurRadius`
+  /// = `8.0`, `inputBlurFillNormalOpacity` = `0.50`), with `blur: 0.6` barely
+  /// softening the copy so scrolling content and rim refractions keep crisp
   /// edges.
   ///
   /// Costs one blur pass, written to alternate pixel rows of the shape; the
@@ -403,8 +676,10 @@ class LiquidGlassSettings {
   /// At `1.0` (the default) the frost replaces the content under it. Below
   /// that a copy of the content, blurred by [blur], shows through and keeps
   /// `1 - frostOpacity` of its contrast against the cloud; see [frostClamp]
-  /// for the side of it that is held back. The native material measures
-  /// `0.73` light, `0.85` dark.
+  /// for the side of it that is held back. Calibrated to `0.50` in both light
+  /// and dark appearances on controls up to 64 pt (matching live iOS 27
+  /// `inputBlurFillNormalOpacity = 0.50`), ramping smoothly upward on larger
+  /// platters when [sizeAdaptive] is enabled.
   final double frostOpacity;
 
   /// How far the copy of the content showing through the [frost] may stray
@@ -664,10 +939,11 @@ class LiquidGlassSettings {
   ///
   /// iOS 27 glass is bounded by a half-point line that is the backdrop at
   /// its own position, untinted and unblurred, darkened by a fixed step:
-  /// about 31% across the light axis and a fifth of that at its ends, where
-  /// the rim light sits ([rimShadeEnds]). Together with [rimLight] this is
-  /// what reads as the "bubble" edge of a native control. `1.0` matches both
-  /// native materials, the dark one's taken below a [bodyShade].
+  /// about 31% across the light axis and, on the light material, 30% of that
+  /// at its ends, where the rim light sits ([rimShadeEnds]). Together with
+  /// [rimLight] this is what reads as the "bubble" edge of a native control.
+  /// `1.0` matches both native materials, the dark one's taken below a
+  /// [bodyShade].
   ///
   /// Unlike [edgeAbsorption], which darkens the whole bevel, this touches
   /// only the outermost pixels. The line is subtracted from the colour
@@ -678,8 +954,11 @@ class LiquidGlassSettings {
   /// native one is: its anti-aliasing narrows to half a logical pixel, so the
   /// outline lands on an opaque pixel, and the silhouette grows by a
   /// physical pixel at 3x, where the native outline sits outside the frame.
+  /// On the Standard path, which is clipped to the frame, the light line takes
+  /// the outermost half point inside it and darkens the glass composite by
+  /// the same step.
   ///
-  /// Only affects the Premium (Impeller) path. Defaults to `0.0`, off.
+  /// Defaults to `0.0`, off.
   final double rimShade;
 
   /// The effective rim shade taking visibility into account.
@@ -688,9 +967,12 @@ class LiquidGlassSettings {
   /// How much of [rimShade] survives at the ends of the light axis, where
   /// the [rimLight] lobes sit, as a fraction of its strength across it.
   ///
-  /// The native light material keeps about a fifth of the outline there
-  /// (`0.2`, the default); the dark material's outline dissolves into the
-  /// lobes entirely (`0.0`).
+  /// Between the ends and the sides the outline follows cos^2 of the angle
+  /// from across the axis on both materials (measured on iOS 27.2). The
+  /// native light material keeps 30% at the ends (`0.3`, used by
+  /// [ios27Light]), which keeps the long top and bottom edges of a wide
+  /// control visible on white; the dark material's outline dissolves into
+  /// the lobes entirely (`0.0`). Defaults to `0.2`.
   final double rimShadeEnds;
 
   /// Strength of the iOS 27 rim highlight.
@@ -749,6 +1031,60 @@ class LiquidGlassSettings {
   /// Configure from outside via the hosting widget's `indicatorPinchStrength`.
   final double pinchStrength;
 
+  /// Internal shader transport — the backdrop warp of the native tab-bar lens
+  /// (see `IndicatorLensOptics`), in logical pixels and already scaled by the
+  /// lift.
+  ///
+  /// Always `null` on instances created via the public constructor. Only set
+  /// by [AnimatedGlassIndicator] via [copyWithLensWarp].
+  final GlassLensWarp? lensWarp;
+
+  /// Returns a copy of these settings with [lensWarp] set to [value].
+  ///
+  /// **Internal use only** — called exclusively by [AnimatedGlassIndicator].
+  LiquidGlassSettings copyWithLensWarp(GlassLensWarp? value) =>
+      LiquidGlassSettings._withPinch(
+        visibility: visibility,
+        glassColor: glassColor,
+        thickness: thickness,
+        blur: blur,
+        frost: frost,
+        frostOpacity: frostOpacity,
+        frostClamp: frostClamp,
+        frostWeight: frostWeight,
+        blurWeight: blurWeight,
+        chromaticAberration: chromaticAberration,
+        lightAngle: lightAngle,
+        lightIntensity: lightIntensity,
+        ambientStrength: ambientStrength,
+        ambientRim: ambientRim,
+        fresnelStrength: fresnelStrength,
+        refractiveIndex: refractiveIndex,
+        saturation: saturation,
+        glowIntensity: glowIntensity,
+        specularSharpness: specularSharpness,
+        standardOpacityMultiplier: standardOpacityMultiplier,
+        shadowElevation: shadowElevation,
+        shadow: shadow,
+        whitenStrength: whitenStrength,
+        whitenGated: whitenGated,
+        edgeAbsorption: edgeAbsorption,
+        rimShade: rimShade,
+        rimShadeEnds: rimShadeEnds,
+        rimLight: rimLight,
+        bodyShade: bodyShade,
+        refractionAmount: refractionAmount,
+        lensModel: lensModel,
+        backerColor: backerColor,
+        platformViewFallbackColor: platformViewFallbackColor,
+        platformViewMode: platformViewMode,
+        bodyMode: bodyMode,
+        sizeAdaptive: sizeAdaptive,
+        maxOpticalSize: maxOpticalSize,
+        pinchStrength: pinchStrength,
+        lensWarp: value,
+      );
+
   /// Returns a copy of these settings with [pinchStrength] set to [value].
   ///
   /// **Internal use only** — called exclusively by [AnimatedGlassIndicator]
@@ -792,7 +1128,10 @@ class LiquidGlassSettings {
         platformViewFallbackColor: platformViewFallbackColor,
         platformViewMode: platformViewMode,
         bodyMode: bodyMode,
+        sizeAdaptive: sizeAdaptive,
+        maxOpticalSize: maxOpticalSize,
         pinchStrength: value,
+        lensWarp: lensWarp,
       );
 
   /// Optional dimming "backer" painted directly behind the glass.
@@ -851,6 +1190,23 @@ class LiquidGlassSettings {
   /// (luminance-preserving tint). Set to [GlassBodyMode.clear] to match Apple's
   /// `Glass.clear` (direct alpha-composite tint without luminance normalization).
   final GlassBodyMode bodyMode;
+
+  /// Enables CoreAnimation-calibrated face luminance mapping, SDR max-luma
+  /// ceilings, edge bleed, and size-adaptive frost scaling (`h = 30..160 pt`).
+  ///
+  /// Enabled by default on the era presets ([ios26Light], [ios26Dark],
+  /// [ios27Light], [ios27Dark]) so small controls (`≤ 64 pt`) stay crisp while
+  /// larger platters (`64–160 pt`, such as menus, dialogs, and cards) deepen
+  /// their frost, dark-mode smoking, and perimeter bleed to match UIKit's
+  /// `CABackdropLayer` `glassBackground` laws.
+  ///
+  /// Defaults to `false` on custom and classic [LiquidGlassSettings] instances
+  /// for bit-exact backwards compatibility. Automatically bypassed when
+  /// [bodyMode] is [GlassBodyMode.clear].
+  final bool sizeAdaptive;
+
+  /// Caps the shortest side used for adaptive optics without resizing the shape.
+  final double? maxOpticalSize;
 
   /// The effective saturation taking visibility into account.
   double get effectiveSaturation => 1 + (saturation - 1) * visibility;
@@ -918,9 +1274,12 @@ class LiquidGlassSettings {
         // other enum in this class.
         platformViewMode: t < 0.5 ? a.platformViewMode : b.platformViewMode,
         bodyMode: t < 0.5 ? a.bodyMode : b.bodyMode,
+        sizeAdaptive: t < 0.5 ? a.sizeAdaptive : b.sizeAdaptive,
+        maxOpticalSize: t < 0.5 ? a.maxOpticalSize : b.maxOpticalSize,
         // pinchStrength is interaction state — lerp it so transitions are smooth
         // when the indicator fades between active/resting states.
-        pinchStrength: lerpDouble(a.pinchStrength, b.pinchStrength, t)!);
+        pinchStrength: lerpDouble(a.pinchStrength, b.pinchStrength, t)!,
+        lensWarp: t < 0.5 ? a.lensWarp : b.lensWarp);
   }
 
   /// Helper for linear interpolation of doubles.
@@ -969,6 +1328,8 @@ class LiquidGlassSettings {
     Color? platformViewFallbackColor,
     PlatformViewGlassMode? platformViewMode,
     GlassBodyMode? bodyMode,
+    bool? sizeAdaptive,
+    double? maxOpticalSize,
   }) =>
       LiquidGlassSettings._withPinch(
         visibility: visibility ?? this.visibility,
@@ -1008,7 +1369,10 @@ class LiquidGlassSettings {
             platformViewFallbackColor ?? this.platformViewFallbackColor,
         platformViewMode: platformViewMode ?? this.platformViewMode,
         bodyMode: bodyMode ?? this.bodyMode,
+        sizeAdaptive: sizeAdaptive ?? this.sizeAdaptive,
+        maxOpticalSize: maxOpticalSize ?? this.maxOpticalSize,
         pinchStrength: pinchStrength,
+        lensWarp: lensWarp,
       );
 
   @override
@@ -1051,7 +1415,10 @@ class LiquidGlassSettings {
         other.platformViewFallbackColor == platformViewFallbackColor &&
         other.platformViewMode == platformViewMode &&
         other.bodyMode == bodyMode &&
-        other.pinchStrength == pinchStrength;
+        other.sizeAdaptive == sizeAdaptive &&
+        other.maxOpticalSize == maxOpticalSize &&
+        other.pinchStrength == pinchStrength &&
+        other.lensWarp == lensWarp;
   }
 
   @override
@@ -1091,6 +1458,9 @@ class LiquidGlassSettings {
         platformViewFallbackColor,
         platformViewMode,
         bodyMode,
+        sizeAdaptive,
+        maxOpticalSize,
         pinchStrength,
+        lensWarp,
       ]);
 }

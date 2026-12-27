@@ -13,6 +13,8 @@ import '../../renderer/glass_backdrop_group.dart';
 import '../../renderer/liquid_glass_renderer.dart';
 import '../../types/glass_interaction_behavior.dart';
 import '../../../types/glass_quality.dart';
+import '../../../utils/indicator_jelly.dart';
+import '../../../utils/indicator_lens.dart';
 import '../../../widgets/shared/adaptive_liquid_glass_layer.dart';
 import '../../../widgets/shared/glass_accessibility_scope.dart';
 import '../../../widgets/shared/glass_content_aware_scope.dart';
@@ -30,8 +32,11 @@ import 'tab_bar_bottom_internal.dart'
     show
         BottomBarExtraBtn,
         BottomBarTabItem,
-        kBottomBarGlassDefaults,
-        resolveBarLabelColor;
+        TabIndicator,
+        resolveActiveLensTabColors,
+        resolveBarGlassSettings,
+        resolveBarLabelColor,
+        resolveDefaultSelectedTabColor;
 import '../../../widgets/surfaces/shared/glass_search_bar_config.dart';
 import '../../../widgets/surfaces/shared/tab_bar_searchable_controller.dart';
 import 'tab_bar_searchable_internal.dart'
@@ -68,9 +73,9 @@ class TabBarSearchableLayout extends StatefulWidget {
     this.bottomAccessorySpacing = 6.0,
     this.bottomAccessoryHeight,
     this.spacing = 8,
-    this.horizontalPadding = 20,
+    this.horizontalPadding = 21,
     this.verticalPadding = 20,
-    this.barHeight = 64,
+    this.barHeight = 62,
     this.searchBarHeight = 50,
     this.barBorderRadius = _kDefaultBorderRadius,
     this.tabPadding = const EdgeInsets.symmetric(horizontal: 4),
@@ -82,6 +87,8 @@ class TabBarSearchableLayout extends StatefulWidget {
     this.indicatorColor,
     this.indicatorSettings,
     this.indicatorPinchStrength = 0.4,
+    this.indicatorJelly,
+    this.indicatorLens = IndicatorLensOptics.native,
     this.selectedIconColor,
     this.unselectedIconColor,
     this.selectedLabelColor,
@@ -173,6 +180,20 @@ class TabBarSearchableLayout extends StatefulWidget {
   final Color? indicatorColor;
   final LiquidGlassSettings? indicatorSettings;
   final double indicatorPinchStrength;
+
+  /// Physics of the native iOS jelly that stretches the indicator while it
+  /// travels and squishes it when it lands.
+  ///
+  /// Defaults to [IndicatorJellyPhysics.native], measured from UIKit. Change
+  /// single values with [IndicatorJellyPhysics.copyWith], or pass
+  /// [IndicatorJellyPhysics.disabled] for the classic velocity squash.
+  final IndicatorJellyPhysics? indicatorJelly;
+
+  /// Optics of the lifted lens. The native lens runs where
+  /// [TabIndicator.supportsNativeLens] holds (and not in platform-view
+  /// passthrough mode); elsewhere the indicator keeps its single-pass
+  /// refraction.
+  final IndicatorLensOptics indicatorLens;
   final Color? selectedIconColor;
   final Color? unselectedIconColor;
   final Color? selectedLabelColor;
@@ -226,8 +247,6 @@ class TabBarSearchableLayout extends StatefulWidget {
 
 class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
     with TickerProviderStateMixin {
-  static const _defaultGlassSettings = kBottomBarGlassDefaults;
-
   late SearchableBottomBarController _controller;
   bool _ownsController = false;
 
@@ -242,13 +261,15 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
   /// Lays out the tab [Row] in physical (LTR) order regardless of the ambient
   /// direction, so the first child is on the left — matching the indicator and
   /// gesture coordinate space. RTL ordering is carried by the reversed tab data
-  /// in [_buildBar], not by the ambient direction of these Rows. Scoping the
-  /// pin to the Rows keeps `Directionality.of(context)` intact for the rest of
-  /// the subtree (notably [indicatorExpansion] / [tabPadding] resolution).
+  /// in [_buildBar], not by the layout direction of these Rows. Setting
+  /// `Row(textDirection: TextDirection.ltr)` directly (without overriding the
+  /// inherited [Directionality]) preserves `Directionality.of(context)` on
+  /// descendant [FocusNode]s and [Semantics], so RTL keyboard focus traversal
+  /// (`ReadingOrderTraversalPolicy`) visits the first (rightmost) tab first.
   static Widget _ltrTabRow({required List<Widget> children}) {
-    return Directionality(
+    return Row(
       textDirection: TextDirection.ltr,
-      child: Row(children: children),
+      children: children,
     );
   }
 
@@ -256,20 +277,52 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
 
   // D1: whitenBoostCtrl still uses setState — it fires at most once per scroll-to-bottom
   // (200 ms easeOut, not a 120 Hz spring). Full rebuild cost is acceptable here.
-  // The three spring controllers (_tabWCtrl, _searchLeftCtrl, _searchWCtrl) drive
+  // The three spring controllers (_tabWCtrl, _searchRightCtrl, _searchWCtrl) drive
   // ListenableBuilder widgets directly — no setState on spring ticks.
   void _onWhitenTick() => setState(() {});
 
   late AnimationController _tabWCtrl;
-  late AnimationController _searchLeftCtrl;
+  late AnimationController _searchRightCtrl;
+  double? _targetSearchRight;
   late AnimationController _searchWCtrl;
   late AnimationController _whitenBoostCtrl;
   double _whitenTarget = 0.0;
 
+  static final Expando<Object> _minimizeOwners =
+      Expando<Object>('TabBarSearchableLayout.minimizeOwner');
+
   // Appear/disappear scale for the search pill — 1 present, 0 gone.
   late AnimationController _pillScaleCtrl;
 
+  bool _localPillsInitialized = false;
+  bool _localPillsInitScheduled = false;
   GlassTabBarTrailingButton? _lastTrailingButton;
+
+  void _attachMinimizeController(
+    GlassTabBarMinimizeController? controller,
+    ScrollController? scrollController,
+  ) {
+    if (controller == null) return;
+    _minimizeOwners[controller] = this;
+    controller.attach(scrollController);
+  }
+
+  void _detachMinimizeController(GlassTabBarMinimizeController? controller) {
+    if (controller == null) return;
+    if (identical(_minimizeOwners[controller], this)) {
+      _minimizeOwners[controller] = null;
+      controller.detach();
+    }
+  }
+
+  void _onPillScaleStatus(AnimationStatus status) {
+    if (!_pillShown &&
+        !_pillScaleCtrl.isAnimating &&
+        _pillScaleCtrl.value < 0.02 &&
+        _lastTrailingButton != null) {
+      _lastTrailingButton = null;
+    }
+  }
 
   /// Whether the trailing action or search pill exists.
   bool get _pillShown {
@@ -320,7 +373,7 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
       lowerBound: double.negativeInfinity,
       upperBound: double.infinity,
     );
-    _searchLeftCtrl = AnimationController(
+    _searchRightCtrl = AnimationController(
       vsync: this,
       lowerBound: double.negativeInfinity,
       upperBound: double.infinity,
@@ -339,12 +392,15 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
       lowerBound: double.negativeInfinity,
       upperBound: double.infinity,
       value: _pillShown ? 1.0 : 0.0,
-    );
+    )..addStatusListener(_onPillScaleStatus);
     // D1: create once — the controllers never change after initState.
     _searchPillListenable =
-        Listenable.merge([_searchLeftCtrl, _searchWCtrl, _pillScaleCtrl]);
+        Listenable.merge([_searchRightCtrl, _searchWCtrl, _pillScaleCtrl]);
     widget.scrollController?.addListener(_onScrollMaybeWhiten);
-    widget.minimizeController?.attach(widget.scrollController);
+    _attachMinimizeController(
+      widget.minimizeController,
+      widget.scrollController,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _onScrollMaybeWhiten();
     });
@@ -363,6 +419,9 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
         _controller = SearchableBottomBarController();
         _ownsController = true;
       }
+      _localPillsInitialized = false;
+      _localPillsInitScheduled = false;
+      _targetSearchRight = null;
       _controller.addListener(_onControllerChanged);
     }
     if (widget.scrollController != old.scrollController) {
@@ -374,26 +433,45 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
     // controller swap first so a re-attach uses the CURRENT scroll controller;
     // attach() itself is idempotent on identity and re-baselines either way.
     if (widget.minimizeController != old.minimizeController) {
-      old.minimizeController?.detach();
-      widget.minimizeController?.attach(widget.scrollController);
+      _detachMinimizeController(old.minimizeController);
+      _attachMinimizeController(
+        widget.minimizeController,
+        widget.scrollController,
+      );
     } else if (widget.scrollController != old.scrollController) {
-      widget.minimizeController?.attach(widget.scrollController);
+      _attachMinimizeController(
+        widget.minimizeController,
+        widget.scrollController,
+      );
     }
     if (widget.trailingButton != null) {
       _lastTrailingButton = widget.trailingButton;
     }
-    _controller.onSearchActiveChanged(
-      wasActive: old.isSearchActive,
-      isActive: widget.isSearchActive,
-    );
-    // Spring the pill's appear/disappear scale when its presence changes.
     final oldPillShown = old.searchConfig != null
         ? old.searchConfig!.showPill
         : old.trailingButton != null;
+    final deactivated = old.isSearchActive && !widget.isSearchActive;
+    final pillHidden = oldPillShown && !_pillShown;
+    if ((deactivated || pillHidden) && _controller.searchFocused) {
+      final targetController = _controller;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !identical(_controller, targetController)) return;
+        if (!widget.isSearchActive) {
+          targetController.onSearchActiveChanged(
+            wasActive: true,
+            isActive: false,
+          );
+        } else if (!_pillShown) {
+          targetController.onFocusChanged(false);
+        }
+      });
+    }
+    // Spring the pill's appear/disappear scale when its presence changes.
     if (oldPillShown != _pillShown) {
       // Reduce Motion: the pill appears and goes without the spring.
       if (GlassAccessibilityData.of(context).reduceMotion) {
         _pillScaleCtrl.value = _pillShown ? 1.0 : 0.0;
+        if (!_pillShown) _lastTrailingButton = null;
         return;
       }
       _pillScaleCtrl.animateWith(
@@ -409,12 +487,15 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
   @override
   void dispose() {
     _tabWCtrl.dispose();
-    _searchLeftCtrl.dispose();
+    _searchRightCtrl.dispose();
     _searchWCtrl.dispose();
-    _pillScaleCtrl.dispose();
+    _pillScaleCtrl
+      ..removeStatusListener(_onPillScaleStatus)
+      ..dispose();
+    _lastTrailingButton = null;
     widget.scrollController?.removeListener(_onScrollMaybeWhiten);
     // Detach, never dispose — the minimize controller belongs to the app.
-    widget.minimizeController?.detach();
+    _detachMinimizeController(widget.minimizeController);
     _whitenBoostCtrl.dispose();
     _controller.removeListener(_onControllerChanged);
     if (_ownsController) _controller.dispose();
@@ -492,15 +573,28 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
     );
     final effectiveInteractionGlowColor = glow.color;
 
+    final bool isLight = GlassTheme.brightnessOf(context) == Brightness.light;
     final dynamicLabelColor = resolveBarLabelColor(context, darkAmount);
-    final resolvedSelectedIconColor =
-        widget.selectedIconColor ?? dynamicLabelColor;
+    final resolvedSelectedIconColor = widget.selectedIconColor ??
+        resolveDefaultSelectedTabColor(context, dynamicLabelColor);
     final resolvedUnselectedIconColor =
         widget.unselectedIconColor ?? dynamicLabelColor;
     // A minimized bar still shows its selected tab; a searching one shows the
     // tab search was opened from, which the search has since replaced.
+    // Because the collapsed circle renders pure frosted glass with no solid
+    // indicatorColor pill behind it, resolve active-lens contrast (intensity: 1.0)
+    // so an inverted resting selectedIconColor remains legible when minimized.
     final resolvedCollapsedIconColor = widget.isMinimizablePlacement
-        ? resolvedSelectedIconColor
+        ? resolveActiveLensTabColors(
+            context: context,
+            isLight: isLight,
+            intensity: 1.0,
+            indicatorColor: widget.indicatorColor,
+            indicatorSettings: widget.indicatorSettings,
+            restingIconColor: resolvedSelectedIconColor,
+            restingLabelColor: widget.selectedLabelColor,
+            dynamicLabelColor: dynamicLabelColor,
+          ).iconColor
         : resolvedUnselectedIconColor;
 
     // Native mode owns the blur: the radius and the falloff are one
@@ -509,10 +603,18 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
     final effectiveGlowSpreadRadius = resolvedGlowColors.glowSpreadRadius;
     final effectiveGlowOpacity = resolvedGlowColors.glowOpacity;
 
-    final bool isLight = GlassTheme.brightnessOf(context) == Brightness.light;
-    final effectiveSettings =
-        _applyWhiten(widget.settings ?? _defaultGlassSettings, isLight);
+    final effectiveSettings = _applyWhiten(
+      resolveBarGlassSettings(context, widget.settings),
+      isLight,
+    );
     final searching = widget.isSearchActive;
+    final nativeLens = widget.indicatorLens.enabled &&
+        !widget.passthroughOverPlatformView &&
+        TabIndicator.supportsNativeLens(
+          quality: effectiveQuality,
+          platformViewBackdrop: widget.platformViewBackdrop,
+          maskingQuality: widget.maskingQuality,
+        );
 
     // RTL support.
     //
@@ -554,10 +656,16 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
       curve: Curves.easeOut,
       builder: (context, animH, child) {
         return AdaptiveLiquidGlassLayer(
+          clipExpansion:
+              const EdgeInsets.symmetric(horizontal: 20.0, vertical: 15.0),
           settings: effectiveSettings,
           quality: effectiveQuality,
           platformViewBackdrop: widget.platformViewBackdrop,
-          blendAmount: widget.enableBlend ? widget.blendAmount : 0,
+          blendAmount: widget.enableBlend
+              ? (widget.spacing > 0
+                  ? math.min(widget.blendAmount, widget.spacing * 0.9)
+                  : widget.blendAmount)
+              : 0,
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: widget.horizontalPadding,
@@ -569,8 +677,10 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
 
                 final keyboardH = MediaQuery.viewInsetsOf(context).bottom;
                 final keyboardPresent = keyboardH > 0;
-                final isKeyboardActive =
-                    _controller.searchFocused && keyboardPresent;
+                final isKeyboardActive = searching &&
+                    _pillShown &&
+                    _controller.searchFocused &&
+                    keyboardPresent;
 
                 final extraPos = widget.extraButton?.position ??
                     GlassExtraButtonPosition.beforeSearch;
@@ -609,6 +719,10 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                 final targetTabW = layout.targetTabW;
                 final targetSearchLeft = layout.targetSearchLeft;
                 final targetSearchW = layout.targetSearchW;
+                // The right inset stays stable while a parent width animation
+                // and the pill's width spring run on independent clocks.
+                final targetSearchRight =
+                    totalW - targetSearchLeft - targetSearchW;
                 final targetH =
                     searching ? widget.searchBarHeight : widget.barHeight;
                 final extraTargetW = layout.extraTargetW;
@@ -633,25 +747,35 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                         ? extraFullW + widget.spacing
                         : 0.0);
 
-                if (!_controller.pillsInitialized &&
-                    !_controller.pillsInitScheduled) {
-                  _controller.markInitScheduled(totalW: totalW);
+                if (!_localPillsInitialized && !_localPillsInitScheduled) {
+                  _localPillsInitScheduled = true;
+                  final targetController = _controller;
+                  targetController.markInitScheduled(totalW: totalW);
                   WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (!mounted) return;
+                    if (!mounted || !identical(_controller, targetController)) {
+                      return;
+                    }
+                    _localPillsInitialized = true;
+                    _localPillsInitScheduled = false;
                     _tabWCtrl.value = targetTabW;
-                    _searchLeftCtrl.value = targetSearchLeft;
+                    _searchRightCtrl.value = targetSearchRight;
+                    _targetSearchRight = targetSearchRight;
                     _searchWCtrl.value = targetSearchW;
-                    _controller.initializePills(
+                    targetController.initializePills(
                       tabW: targetTabW,
                       searchLeft: targetSearchLeft,
                       searchW: targetSearchW,
                     );
                   });
-                } else if (_controller.pillsInitialized) {
+                } else if (_localPillsInitialized) {
                   final retarget = _controller.checkRetarget(layout);
-                  if (retarget.any) {
+                  final previousRight = _targetSearchRight;
+                  final rightChanged = previousRight == null ||
+                      (targetSearchRight - previousRight).abs() > .001;
+                  if (rightChanged) _targetSearchRight = targetSearchRight;
+                  if (retarget.tabW || rightChanged || retarget.searchW) {
                     final toTabW = targetTabW;
-                    final toLeft = targetSearchLeft;
+                    final toRight = targetSearchRight;
                     final toSearchW = targetSearchW;
                     // Read during build: the callback below runs after the
                     // frame, where an inherited lookup no longer belongs.
@@ -664,8 +788,8 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                       // positions at once instead of springing across.
                       if (reduceMotion) {
                         if (retarget.tabW) _tabWCtrl.value = toTabW;
-                        if (retarget.searchLeft) {
-                          _searchLeftCtrl.value = toLeft;
+                        if (rightChanged) {
+                          _searchRightCtrl.value = toRight;
                         }
                         if (retarget.searchW) _searchWCtrl.value = toSearchW;
                         return;
@@ -685,13 +809,13 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                                 to: toTabW,
                                 velocity: _tabWCtrl.velocity));
                       }
-                      if (retarget.searchLeft) {
-                        _searchLeftCtrl.animateWith(
+                      if (rightChanged) {
+                        _searchRightCtrl.animateWith(
                             SearchableBottomBarController.makeSpring(
                                 spring: spring,
-                                from: _searchLeftCtrl.value,
-                                to: toLeft,
-                                velocity: _searchLeftCtrl.velocity));
+                                from: _searchRightCtrl.value,
+                                to: toRight,
+                                velocity: _searchRightCtrl.velocity));
                       }
                       if (retarget.searchW) {
                         _searchWCtrl.animateWith(
@@ -708,7 +832,7 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                   }
                 }
 
-                // D1: curTabW, curTabLeft, curSearchLeft, curSearchW are now computed
+                // D1: curTabW, curTabLeft, curSearchRight, curSearchW are now computed
                 // inside their respective ListenableBuilder builders below, so each
                 // Positioned child reads a fresh controller value on its own tick
                 // without involving the enclosing LayoutBuilder or State.build().
@@ -722,7 +846,7 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                   child: Stack(
                     clipBehavior: Clip.none,
                     children: [
-                      // 1. Search pill / Trailing Action Pill — D1: left/width track spring controllers.
+                      // 1. Search pill / Trailing Action Pill — D1: trailing inset/width track spring controllers.
                       ListenableBuilder(
                         listenable: _searchPillListenable,
                         builder: (context, _) {
@@ -731,9 +855,9 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                           if (pillScale < 0.02) {
                             return const SizedBox.shrink();
                           }
-                          final curSearchLeft = (_controller.pillsInitialized
-                                  ? _searchLeftCtrl.value
-                                  : targetSearchLeft)
+                          final curSearchRight = (_controller.pillsInitialized
+                                  ? _searchRightCtrl.value
+                                  : targetSearchRight)
                               .clamp(0.0, totalW);
                           final curSearchW = (_controller.pillsInitialized
                                   ? _searchWCtrl.value
@@ -814,6 +938,8 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                                 menuWidth: renderedTrailing.menuWidth,
                                 menuHeight: renderedTrailing.menuHeight,
                                 autoAdjustToScreen: true,
+                                platformViewBackdrop:
+                                    widget.platformViewBackdrop,
                                 items: renderedTrailing.menuItems!,
                                 triggerBuilder: (context, toggleMenu) =>
                                     buildTrailingPill(
@@ -832,7 +958,7 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                           }
 
                           return Positioned(
-                            left: curSearchLeft,
+                            right: curSearchRight,
                             bottom: floatY,
                             width: math.max(0.01, curSearchW),
                             height: animH,
@@ -855,15 +981,21 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                         },
                       ),
 
-                      // 2. Optional extra button — D1: left position tracks _searchLeftCtrl.
+                      // 2. Optional extra button follows the animated search pill.
                       if (widget.extraButton != null)
                         ListenableBuilder(
-                          listenable: _searchLeftCtrl,
+                          listenable: _searchPillListenable,
                           builder: (context, _) {
-                            final curSearchLeft = (_controller.pillsInitialized
-                                    ? _searchLeftCtrl.value
-                                    : targetSearchLeft)
+                            final right = (_controller.pillsInitialized
+                                    ? _searchRightCtrl.value
+                                    : targetSearchRight)
                                 .clamp(0.0, totalW);
+                            final width = (_controller.pillsInitialized
+                                    ? _searchWCtrl.value
+                                    : targetSearchW)
+                                .clamp(0.0, totalW);
+                            final curSearchLeft =
+                                (totalW - right - width).clamp(0.0, totalW);
                             return Positioned(
                               left: extraPos ==
                                       GlassExtraButtonPosition.beforeSearch
@@ -896,9 +1028,11 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                                       // Chrome-plane peer: matches the track background,
                                       // not the indicator pill (effectiveQuality).
                                       quality: effectiveBackgroundQuality,
-                                      iconColor:
-                                          widget.extraButton!.iconColor ??
-                                              resolvedUnselectedIconColor,
+                                      iconColor: widget
+                                              .extraButton!.iconColor ??
+                                          (widget.extraButton!.selected == true
+                                              ? resolvedSelectedIconColor
+                                              : resolvedUnselectedIconColor),
                                       enableBlend: widget.enableBlend,
                                       borderRadius: widget.barBorderRadius ==
                                               TabBarSearchableLayout
@@ -921,6 +1055,9 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                       ListenableBuilder(
                         listenable: _tabWCtrl,
                         child: _buildTabRow(
+                          context: context,
+                          isLight: isLight,
+                          dynamicLabelColor: dynamicLabelColor,
                           tabs: tabs,
                           selectedIndex: selectedIndex,
                           onTabSelected: onTabSelected,
@@ -946,7 +1083,12 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                               key: _indicatorKey,
                               quality: effectiveQuality,
                               backgroundQuality: effectiveBackgroundQuality,
-                              visible: widget.showIndicator && !searching,
+                              visible: widget.showIndicator &&
+                                  !searching &&
+                                  widget.extraButton?.selected != true,
+                              showDuringDragWhenHidden: widget.showIndicator &&
+                                  !searching &&
+                                  widget.extraButton?.selected == true,
                               tabIndex: selectedIndex,
                               tabCount: tabs.length,
                               onTabChanged: onTabSelected,
@@ -963,6 +1105,9 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                               indicatorSettings: widget.indicatorSettings,
                               indicatorPinchStrength:
                                   widget.indicatorPinchStrength,
+                              indicatorJelly: widget.indicatorJelly,
+                              lensOptics:
+                                  nativeLens ? widget.indicatorLens : null,
                               backgroundKey: widget.backgroundKey,
                               platformViewBackdrop: widget.platformViewBackdrop,
                               passthroughOverPlatformView:
@@ -1011,6 +1156,9 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                               childUnselected: child!,
                               selectedTabBuilder: (ctx, intensity, alignment) =>
                                   _buildTabRow(
+                                context: ctx,
+                                isLight: isLight,
+                                dynamicLabelColor: dynamicLabelColor,
                                 tabs: tabs,
                                 selectedIndex: selectedIndex,
                                 onTabSelected: onTabSelected,
@@ -1021,6 +1169,7 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
                                     resolvedSelectedIconColor,
                                 resolvedUnselectedIconColor:
                                     resolvedUnselectedIconColor,
+                                uniformScale: nativeLens,
                               ),
                             ),
                           );
@@ -1115,6 +1264,12 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
           accessoryH;
 
       final innerBarContent = barContent;
+      // The inner bar lifts its search and dismiss pills above the keyboard.
+      // Include that lift in every ancestor's hit-test bounds, not just the
+      // inner bar: Clip.none permits painting outside a Stack, not tapping it.
+      final keyboardLift = _controller.searchFocused
+          ? MediaQuery.viewInsetsOf(context).bottom
+          : 0.0;
 
       // Must resolve identically to GlassTabBar.preferredSize's call, or the
       // scaffold reserves a height this engine does not draw.
@@ -1144,9 +1299,15 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
           duration: const Duration(milliseconds: 300),
           curve: Curves.easeOutCubic,
           builder: (context, accessoryT, _) {
-            // Outer container height follows the ACCESSORY state.
+            // Outer container height follows the ACCESSORY state, expanding to
+            // the union of the accessory stack and the lifted bar (without
+            // adding accessoryH on top of keyboardLift when expanded).
             final height =
                 ui.lerpDouble(expandedH, collapsedPillH, accessoryT)!;
+            final liftedBarH =
+                (searching ? collapsedPillH : pillH) + keyboardLift;
+            final effectiveHeight =
+                keyboardLift > 0 ? math.max(height, liftedBarH) : height;
 
             // Accessory left/right: constant when expanded, narrows when inline.
             final accessoryLeft = ui.lerpDouble(
@@ -1161,7 +1322,7 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
             )!;
 
             return SizedBox(
-              height: height,
+              height: effectiveHeight,
               child: Stack(
                 clipBehavior: Clip.none,
                 children: [
@@ -1229,7 +1390,17 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
     );
   }
 
+  static double _tabProximityScale(double pillTabIndex, int i, double scale) {
+    final dist = (pillTabIndex - i).abs();
+    final t = 1.0 - ((dist - 0.52) / 0.36).clamp(0.0, 1.0);
+    final proximity = t * t * (3.0 - 2.0 * t);
+    return ui.lerpDouble(1.0, scale, proximity) ?? 1.0;
+  }
+
   Widget _buildTabRow({
+    required BuildContext context,
+    required bool isLight,
+    required Color dynamicLabelColor,
     required List<GlassTab> tabs,
     required int selectedIndex,
     required ValueChanged<int> onTabSelected,
@@ -1238,48 +1409,68 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
     required Color resolvedUnselectedIconColor,
     double intensity = 0,
     Alignment alignment = Alignment.center,
+    bool uniformScale = false,
   }) {
     if (selected) {
       final scale = ui.lerpDouble(1.0, widget.magnification, intensity) ?? 1.0;
       final currentTabFloat = ((alignment.x + 1) / 2) * tabs.length;
       final aStart = (currentTabFloat - 1).floor().clamp(0, tabs.length - 1);
       final aEnd = (currentTabFloat + 1).ceil().clamp(0, tabs.length - 1);
+      final pillTabIndex = tabs.length <= 1
+          ? 0.0
+          : ((alignment.x + 1.0) * 0.5) * (tabs.length - 1);
+      final activeColors = resolveActiveLensTabColors(
+        context: context,
+        isLight: isLight,
+        intensity: intensity,
+        indicatorColor: widget.indicatorColor,
+        indicatorSettings: widget.indicatorSettings,
+        restingIconColor: resolvedSelectedIconColor,
+        restingLabelColor: widget.selectedLabelColor,
+        dynamicLabelColor: dynamicLabelColor,
+        fallbackLabelColor: widget.textStyle?.color,
+      );
 
-      return ExcludeSemantics(
-        child: _ltrTabRow(
-          children: [
-            for (var i = 0; i < tabs.length; i++)
-              Expanded(
-                child: (i >= aStart && i <= aEnd)
-                    ? Transform.scale(
-                        scale: scale,
-                        child: BottomBarTabItem(
-                          tab: tabs[i],
-                          selected: true,
-                          selectedIconColor: resolvedSelectedIconColor,
-                          unselectedIconColor: resolvedUnselectedIconColor,
-                          selectedLabelColor: widget.selectedLabelColor,
-                          unselectedLabelColor: widget.unselectedLabelColor,
-                          selectedLabelStyle: widget.selectedLabelStyle,
-                          unselectedLabelStyle: widget.unselectedLabelStyle,
-                          iconSize: widget.iconSize,
-                          labelFontSize: widget.labelFontSize,
-                          textStyle: widget.textStyle,
-                          iconLabelSpacing: widget.iconLabelSpacing,
-                          glowDuration: widget.glowDuration,
-                          glowBlurRadius: widget.glowBlurRadius,
-                          glowSpreadRadius: widget.glowSpreadRadius,
-                          glowOpacity: widget.glowOpacity,
-                          onTap: null,
-                        ),
-                      )
-                    : const SizedBox.shrink(),
-              ),
-          ],
+      return ExcludeFocus(
+        child: ExcludeSemantics(
+          child: _ltrTabRow(
+            children: [
+              for (var i = 0; i < tabs.length; i++)
+                Expanded(
+                  child: (i >= aStart && i <= aEnd)
+                      ? Transform.scale(
+                          scale: uniformScale
+                              ? scale
+                              : _tabProximityScale(pillTabIndex, i, scale),
+                          child: BottomBarTabItem(
+                            tab: tabs[i],
+                            selected: true,
+                            selectedIconColor: activeColors.iconColor,
+                            unselectedIconColor: resolvedUnselectedIconColor,
+                            selectedLabelColor: activeColors.labelColor,
+                            unselectedLabelColor: widget.unselectedLabelColor,
+                            selectedLabelStyle: widget.selectedLabelStyle,
+                            unselectedLabelStyle: widget.unselectedLabelStyle,
+                            iconSize: widget.iconSize,
+                            labelFontSize: widget.labelFontSize,
+                            textStyle: widget.textStyle,
+                            iconLabelSpacing: widget.iconLabelSpacing,
+                            glowDuration: widget.glowDuration,
+                            glowBlurRadius: widget.glowBlurRadius,
+                            glowSpreadRadius: widget.glowSpreadRadius,
+                            glowOpacity: widget.glowOpacity,
+                            onTap: null,
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+            ],
+          ),
         ),
       );
     }
 
+    final bool extraSelected = widget.extraButton?.selected == true;
     return _ltrTabRow(
       children: [
         for (var i = 0; i < tabs.length; i++)
@@ -1287,7 +1478,7 @@ class _TabBarSearchableLayoutState extends State<TabBarSearchableLayout>
             child: BottomBarTabItem(
               tab: tabs[i],
               selected: false,
-              semanticsSelected: i == selectedIndex,
+              semanticsSelected: !extraSelected && i == selectedIndex,
               selectedIconColor: resolvedSelectedIconColor,
               unselectedIconColor: resolvedUnselectedIconColor,
               selectedLabelColor: widget.selectedLabelColor,

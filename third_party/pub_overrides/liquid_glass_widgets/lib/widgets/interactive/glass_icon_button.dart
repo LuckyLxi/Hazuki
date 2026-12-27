@@ -1,7 +1,12 @@
 import 'package:flutter/cupertino.dart';
 import '../../src/renderer/liquid_glass_renderer.dart';
+import '../../src/types/glass_button_size_metrics.dart';
 
+import '../../types/glass_button_size.dart';
+import '../../types/glass_button_style.dart';
 import '../../types/glass_quality.dart';
+import '../../types/glass_surface_style.dart';
+import '../shared/glass_solid_surface.dart';
 import 'glass_button.dart';
 
 /// A glass morphism icon button following Apple's iOS 26 design patterns.
@@ -13,7 +18,7 @@ import 'glass_button.dart';
 ///
 /// - Icon-only button (no text/labels)
 /// - Liquid glass effect with interactive glow
-/// - Squash and stretch animation on tap
+/// - Native iOS 26 / 27 spring press inflation and drag stretch
 /// - Two rendering modes (grouped/standalone)
 /// - Circular or rounded square shapes
 /// - Disabled state support
@@ -45,7 +50,7 @@ import 'glass_button.dart';
 ///   icon: Icon(Icons.star),
 ///   onPressed: () {},
 ///   glowColor: Colors.yellow,
-///   glowRadius: 30,
+///   glowRadius: 1.5,
 /// )
 /// ```
 ///
@@ -90,16 +95,22 @@ class GlassIconButton extends StatelessWidget {
     required this.icon,
     required this.onPressed,
     super.key,
-    this.size = 44,
+    double? size,
+    this.buttonSize,
     this.iconSize,
+    this.iconColor,
     this.shape = GlassIconButtonShape.circle,
-    this.borderRadius = 12,
+    double? borderRadius,
     this.glowColor,
-    this.glowRadius = 20,
-    this.interactionScale = 0.95,
+    this.glowRadius,
+    this.interactionScale,
     this.useOwnLayer = false,
     this.settings,
     this.quality,
+    this.surfaceStyle,
+    this.color,
+    this.tintColor,
+    this.style = GlassButtonStyle.filled,
     this.persistPressOnDrag = true,
     this.anchorStretch = true,
     this.anchorStretchSettings,
@@ -107,11 +118,26 @@ class GlassIconButton extends StatelessWidget {
     this.focusNode,
     this.autofocus = false,
     this.semanticLabel,
-  });
+  })  : size = size ??
+            (buttonSize == null
+                ? 44
+                : buttonSize == GlassButtonSize.large
+                    ? GlassButtonSizeMetrics.largeMinHeight
+                    : buttonSize == GlassButtonSize.medium
+                        ? GlassButtonSizeMetrics.mediumMinHeight
+                        : GlassButtonSizeMetrics.compactMinHeight),
+        borderRadius = borderRadius ??
+            (buttonSize == null
+                ? 12
+                : buttonSize == GlassButtonSize.large
+                    ? GlassButtonSizeMetrics.largeBorderRadius
+                    : buttonSize == GlassButtonSize.medium
+                        ? GlassButtonSizeMetrics.mediumBorderRadius
+                        : GlassButtonSizeMetrics.compactBorderRadius);
 
   // Default icon colors are resolved at build time from CupertinoColors.label
-  // so they adapt to light/dark mode. Disabled state uses secondaryLabel
-  // for natural dimming across both appearances.
+  // (or luminance-contrasted white/black for prominent/opaque fills) so they
+  // adapt cleanly across light and dark appearances.
 
   // ===========================================================================
   // Content Properties
@@ -128,6 +154,14 @@ class GlassIconButton extends StatelessWidget {
   /// If null, defaults to `size * 0.5` (half of button size).
   final double? iconSize;
 
+  /// Explicit color override for the icon.
+  ///
+  /// Supports [CupertinoDynamicColor]. When null, defaults to a
+  /// luminance-contrasted [CupertinoColors.black] or [CupertinoColors.white]
+  /// for [GlassButtonStyle.prominent] and high-alpha solid [color] fills, or
+  /// [CupertinoColors.label] (`tertiaryLabel` when disabled) otherwise.
+  final Color? iconColor;
+
   // ===========================================================================
   // Interaction Properties
   // ===========================================================================
@@ -137,11 +171,19 @@ class GlassIconButton extends StatelessWidget {
   /// If null, the button is disabled and interaction effects are disabled.
   final VoidCallback? onPressed;
 
-  /// Scale factor when pressed.
+  /// Scale factor applied when pressed.
   ///
-  /// Values less than 1.0 create a "squash" effect on tap.
-  /// Defaults to 0.95 (95% of original size).
-  final double interactionScale;
+  /// - `null` (default): matches [GlassButton] and native iOS 26 / 27
+  ///   Liquid Glass buttons — resolves through
+  ///   `GlassInteractionSettings.interactionScale` if configured on the theme,
+  ///   otherwise grows the button's longest side by ~17 pt
+  ///   ([LiquidStretch.nativePressGrowth], so a 44 pt circle inflates
+  ///   ~1.38× and a 56 pt circle ~1.30×) on a snappy spring.
+  /// - `1.0`: no press scaling.
+  /// - `> 1.0`: fixed inflation factor (e.g. `1.15`).
+  /// - `< 1.0`: fixed shrink / squash factor (e.g. `0.95` to restore the
+  ///   legacy pre-iOS 26 squash feel).
+  final double? interactionScale;
 
   // ===========================================================================
   // Size and Shape Properties
@@ -149,8 +191,20 @@ class GlassIconButton extends StatelessWidget {
 
   /// Size of the button (width and height).
   ///
-  /// Defaults to 44 (iOS standard touch target).
+  /// Defaults to [GlassButtonSize.minHeight] when [buttonSize] is supplied, or
+  /// `44` (iOS standard touch target) otherwise. Explicit values take
+  /// precedence over [buttonSize].
   final double size;
+
+  /// Optional native iOS size preset (`UIButton.Configuration.Size`).
+  ///
+  /// Sets default [size] (`28`, `28`, `34`, or `50 pt`), [iconSize] (`18`,
+  /// `18`, `21`, or `22 pt`), and rounded-square [borderRadius] (`8`, `8`,
+  /// `10`, or `14 pt`). Explicit [size], [iconSize], and [borderRadius]
+  /// parameters always take precedence. Presets match UIKit's painted bounds
+  /// without inflating hit-test geometry; add outer padding when a `44 × 44 pt`
+  /// minimum touch target is required.
+  final GlassButtonSize? buttonSize;
 
   /// Shape of the button.
   ///
@@ -172,10 +226,14 @@ class GlassIconButton extends StatelessWidget {
   /// If null, uses white with low opacity.
   final Color? glowColor;
 
-  /// Radius of the glow effect in logical pixels.
+  /// Radius of the press glow effect as a multiple of [size].
   ///
-  /// Defaults to 20.
-  final double glowRadius;
+  /// Forwarded directly to [GlassButton.glowRadius]:
+  /// - `null` (default) — uses [GlassButton]'s native iOS 26/27 calibrated
+  ///   specular glow (`1.6×` [size] with creamy blur falloff).
+  /// - `0.0` — disables the local touch glow completely.
+  /// - `> 0.0` — explicit multiplier of [size] (e.g. `1.5`, `4.0`).
+  final double? glowRadius;
 
   // ===========================================================================
   // Glass Effect Properties
@@ -197,10 +255,37 @@ class GlassIconButton extends StatelessWidget {
 
   /// Rendering quality for the glass effect.
   ///
-  /// If null, resolved via [GlassThemeHelpers.resolveQuality] — inherits from
+  /// If null, resolved via `GlassThemeHelpers.resolveQuality` — inherits from
   /// the nearest ancestor layer, then the theme, then the [GlassButton]
   /// widget-class default ([GlassQuality.standard]).
   final GlassQuality? quality;
+
+  /// How the button's surface is painted.
+  ///
+  /// If null (the default), inherits from the nearest ancestor
+  /// [InheritedGlassSurfaceStyle] (such as a `solid` `GlassContainer.card` or
+  /// `GlassGroupedSection`), falling back to [GlassSurfaceStyle.glass].
+  /// See [GlassButton.surfaceStyle] for details.
+  final GlassSurfaceStyle? surfaceStyle;
+
+  /// Explicit resting fill color override in [GlassSurfaceStyle.solid] mode.
+  ///
+  /// Supports [CupertinoDynamicColor]. Ignored in [GlassSurfaceStyle.glass]
+  /// mode (use [tintColor] to tint glass). See [GlassButton.color].
+  final Color? color;
+
+  /// Accent tint color for [GlassSurfaceStyle.glass] buttons (and fallback
+  /// accent for [GlassSurfaceStyle.solid] + [GlassButtonStyle.prominent] when
+  /// [color] is null).
+  ///
+  /// Supports [CupertinoDynamicColor]. See [GlassButton.tintColor].
+  final Color? tintColor;
+
+  /// The visual style of the icon button (`filled`, `prominent`, or
+  /// `transparent`).
+  ///
+  /// Defaults to [GlassButtonStyle.filled]. See [GlassButton.style].
+  final GlassButtonStyle style;
 
   /// Whether the pressed glass distortion persists while the finger is held
   /// down, even if dragged far away from the button.
@@ -239,17 +324,56 @@ class GlassIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveIconSize = iconSize ?? (size * 0.5);
+    final effectiveIconSize = iconSize ?? buttonSize?.iconSize ?? (size * 0.5);
     final isEnabled = onPressed != null;
+
+    final effectiveSurfaceStyle = surfaceStyle ??
+        InheritedGlassSurfaceStyle.maybeOf(context) ??
+        GlassSurfaceStyle.glass;
+    final isSolid = effectiveSurfaceStyle == GlassSurfaceStyle.solid;
+
+    final resolvedExplicitIconColor =
+        CupertinoDynamicColor.maybeResolve(iconColor, context);
+    final resolvedColor = CupertinoDynamicColor.maybeResolve(color, context);
+    final resolvedTint = CupertinoDynamicColor.maybeResolve(tintColor, context);
 
     // Build icon content wrapped in IconTheme so standard Icon widgets
     // inherit the correct size and color automatically.
-    final iconColor = isEnabled
-        ? CupertinoColors.label.resolveFrom(context)
-        : CupertinoColors.tertiaryLabel.resolveFrom(context);
+    final Color effectiveIconColor;
+    if (resolvedExplicitIconColor != null) {
+      effectiveIconColor = resolvedExplicitIconColor;
+    } else if (isSolid && style == GlassButtonStyle.prominent) {
+      final bg = resolvedColor ??
+          resolvedTint ??
+          CupertinoDynamicColor.resolve(
+            CupertinoTheme.of(context).primaryColor,
+            context,
+          );
+      effectiveIconColor = bg.computeLuminance() > 0.55
+          ? CupertinoColors.black
+          : CupertinoColors.white;
+    } else if (isSolid && resolvedColor != null && resolvedColor.a > 0.5) {
+      effectiveIconColor = resolvedColor.computeLuminance() > 0.55
+          ? CupertinoColors.black
+          : CupertinoColors.white;
+    } else if (!isSolid && style == GlassButtonStyle.prominent && isEnabled) {
+      final bg = resolvedTint ??
+          CupertinoDynamicColor.resolve(
+            CupertinoTheme.of(context).primaryColor,
+            context,
+          );
+      effectiveIconColor = bg.computeLuminance() > 0.55
+          ? CupertinoColors.black
+          : CupertinoColors.white;
+    } else {
+      effectiveIconColor = isEnabled
+          ? CupertinoColors.label.resolveFrom(context)
+          : CupertinoColors.tertiaryLabel.resolveFrom(context);
+    }
+
     final iconWidget = IconTheme(
       data: IconThemeData(
-        color: iconColor,
+        color: effectiveIconColor,
         size: effectiveIconSize,
       ),
       child: icon,
@@ -266,6 +390,10 @@ class GlassIconButton extends StatelessWidget {
       settings: settings,
       useOwnLayer: useOwnLayer,
       quality: quality,
+      surfaceStyle: surfaceStyle,
+      color: color,
+      tintColor: tintColor,
+      style: style,
       interactionScale: interactionScale,
       glowColor: glowColor, // Let GlassButton use theme if null
       glowRadius: glowRadius,
@@ -287,7 +415,7 @@ class GlassIconButton extends StatelessWidget {
       case GlassIconButtonShape.circle:
         return _defaultOval;
       case GlassIconButtonShape.roundedSquare:
-        return LiquidRoundedRectangle(
+        return LiquidRoundedSuperellipse(
           borderRadius: borderRadius,
         );
     }

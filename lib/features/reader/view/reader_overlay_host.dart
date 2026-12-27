@@ -57,84 +57,14 @@ class ReaderOverlayHost extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final overlays = <Widget>[
-      Positioned(
-        top: 0,
-        left: 0,
-        right: 0,
-        child: IgnorePointer(
-          ignoring: !runtimeState.controlsVisible,
-          child: ReaderControlSlide(
-            offset: runtimeState.controlsVisible
-                ? Offset.zero
-                : const Offset(0, -1),
-            duration: const Duration(milliseconds: 360),
-            curve: Curves.easeOutBack,
-            child: ReaderTopControls(
-              readerTheme: readerTheme,
-              title: title,
-              settingsTooltip: l10n(context).readingSettingsTitle,
-              onBackPressed: onBackPressed,
-              onOpenSettingsDrawer: onOpenSettingsDrawer,
-            ),
-          ),
-        ),
-      ),
-      if (runtimeState.pageIndicator)
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: ReaderControlSlide(
-            offset: runtimeState.controlsVisible
-                ? const Offset(0, 1)
-                : Offset.zero,
-            duration: const Duration(milliseconds: 360),
-            curve: Curves.easeOutBack,
-            child: ReaderPageIndicatorOverlay(
-              readerTheme: readerTheme,
-              pageIndexNotifier: runtimeState.pageIndexNotifier,
-              chapterIndex: chapterIndex,
-              imageCount: runtimeState.readerSpreadCount,
-            ),
-          ),
-        ),
-      Positioned(
-        left: 0,
-        right: 0,
-        bottom: 0,
-        child: buildReaderBottomControls(
-          context: context,
-          runtimeState: runtimeState,
-          readerTheme: readerTheme,
-          chapterPanelLoading: chapterPanelLoading,
-          maybeTriggerSliderHaptic: (value, {force = false}) {
-            maybeTriggerReaderSliderHaptic(
-              runtimeState: runtimeState,
-              value: value,
-              force: force,
-            );
-          },
-          updateState: updateState,
-          goToPage: goToPage,
-          onOpenChaptersPanel: onOpenChaptersPanel,
-          onPreviousChapter: onPreviousChapter,
-          onFavorite: onFavorite,
-          onComments: onComments,
-          onTranslation: onTranslation,
-          onTranslationLongPress: onTranslationLongPress,
-          translationSelected: translationSelected,
-          onNextChapter: onNextChapter,
-          onResetZoom: onResetZoom,
-        ),
-      ),
-    ];
-    // Sliding controls must not repaint the comic or the surrounding scaffold.
-    // Windows shares a repaint-driven content texture between the glass
-    // controls; page changes update it without repainting the comic for slides.
     final content = RepaintBoundary(child: child);
     final controls = Positioned.fill(
-      child: RepaintBoundary(child: Stack(children: overlays)),
+      child: RepaintBoundary(
+        child: ListenableBuilder(
+          listenable: runtimeState.controlsVisibility,
+          builder: (context, _) => _buildControls(context),
+        ),
+      ),
     );
     final canvasColor = runtimeState.background.resolve(
       readerTheme.colorScheme.surface,
@@ -155,6 +85,89 @@ class ReaderOverlayHost extends StatelessWidget {
       edgeFade: false,
       body: content,
       bodyOverlays: [controls],
+    );
+  }
+
+  Widget _buildControls(BuildContext context) {
+    final indicator = runtimeState.pageIndicator
+        ? Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: ReaderControlSlide(
+              offset: runtimeState.controlsVisible
+                  ? const Offset(0, 1)
+                  : Offset.zero,
+              duration: const Duration(milliseconds: 360),
+              curve: Curves.easeOutBack,
+              child: ReaderPageIndicatorOverlay(
+                readerTheme: readerTheme,
+                pageIndexNotifier: runtimeState.pageIndexNotifier,
+                chapterIndex: chapterIndex,
+                imageCount: runtimeState.readerSpreadCount,
+              ),
+            ),
+          )
+        : null;
+    final top = Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: IgnorePointer(
+        ignoring: !runtimeState.controlsVisible,
+        child: ReaderControlSlide(
+          offset: runtimeState.controlsVisible
+              ? Offset.zero
+              : const Offset(0, -1),
+          duration: const Duration(milliseconds: 360),
+          curve: Curves.easeOutBack,
+          child: ReaderTopControls(
+            readerTheme: readerTheme,
+            title: title,
+            settingsTooltip: l10n(context).readingSettingsTitle,
+            onBackPressed: onBackPressed,
+            onOpenSettingsDrawer: onOpenSettingsDrawer,
+          ),
+        ),
+      ),
+    );
+    final bottom = Positioned(
+      left: 0,
+      right: 0,
+      bottom: 0,
+      child: buildReaderBottomControls(
+        context: context,
+        runtimeState: runtimeState,
+        readerTheme: readerTheme,
+        chapterPanelLoading: chapterPanelLoading,
+        maybeTriggerSliderHaptic: (value, {force = false}) {
+          maybeTriggerReaderSliderHaptic(
+            runtimeState: runtimeState,
+            value: value,
+            force: force,
+          );
+        },
+        updateState: updateState,
+        goToPage: goToPage,
+        onOpenChaptersPanel: onOpenChaptersPanel,
+        onPreviousChapter: onPreviousChapter,
+        onFavorite: onFavorite,
+        onComments: onComments,
+        onTranslation: onTranslation,
+        onTranslationLongPress: onTranslationLongPress,
+        translationSelected: translationSelected,
+        onNextChapter: onNextChapter,
+        onResetZoom: onResetZoom,
+      ),
+    );
+    if (!HazukiLiquidGlass.isAvailable) {
+      return Stack(children: [top, ?indicator, bottom]);
+    }
+    // The page badge crosses the bottom bar. Keep it outside the shared
+    // backdrop so only the two separate bars share frost and refraction.
+    return GlassBackdropGroup.hoisted(
+      backdrop: indicator ?? const SizedBox.shrink(),
+      overlay: Positioned.fill(child: Stack(children: [top, bottom])),
     );
   }
 }

@@ -4,7 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import 'package:hazuki/features/reader/state/reader_runtime_state.dart';
+import 'package:hazuki/features/reader/view/reader_bottom_controls.dart';
 import 'package:hazuki/features/reader/view/reader_overlay_host.dart';
+import 'package:hazuki/features/reader/view/reader_page_indicator_overlay.dart';
+import 'package:hazuki/features/reader/view/reader_top_controls.dart';
 import 'package:hazuki/l10n/app_localizations.dart';
 import 'package:hazuki/l10n/l10n.dart';
 import 'package:hazuki/shared/liquid_glass_support.dart';
@@ -23,6 +26,7 @@ void main() {
       );
       final runtimeState = ReaderRuntimeState()
         ..applyImages(['page-1', 'page-2'])
+        ..updateSettings(pageIndicator: true)
         ..setControlsVisible(true);
       addTearDown(runtimeState.dispose);
       var pageTaps = 0;
@@ -40,7 +44,7 @@ void main() {
           child: const SizedBox.expand(),
         ),
       );
-      late StateSetter updateHost;
+      var hostBuilds = 0;
 
       await tester.pumpWidget(
         HazukiLiquidGlass.wrap(
@@ -51,7 +55,7 @@ void main() {
             home: Scaffold(
               body: StatefulBuilder(
                 builder: (context, setState) {
-                  updateHost = setState;
+                  hostBuilds++;
                   return ReaderOverlayHost(
                     runtimeState: runtimeState,
                     readerTheme: Theme.of(context),
@@ -77,6 +81,20 @@ void main() {
         find.byType(GlassScaffold),
         glassEnabled ? findsOneWidget : findsNothing,
       );
+      final top = find.byType(ReaderTopControls);
+      final bottom = find.byType(ReaderBottomControls);
+      if (glassEnabled) {
+        final group = GlassBackdropGroup.keyOf(tester.element(top));
+        expect(group, isNotNull);
+        expect(GlassBackdropGroup.keyOf(tester.element(bottom)), same(group));
+        expect(
+          GlassBackdropGroup.keyOf(
+            tester.element(find.byType(ReaderPageIndicatorOverlay)),
+          ),
+          isNull,
+        );
+      }
+      final shown = tester.getTopLeft(top);
       await tester.tap(find.byIcon(Icons.arrow_back_rounded));
       await tester.tap(find.byIcon(Icons.tune_rounded));
       expect(backTaps, 1);
@@ -85,7 +103,8 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('comic-page')));
       expect(pageTaps, 1);
-      updateHost(() => runtimeState.setControlsVisible(false));
+      final buildsBeforeToggle = hostBuilds;
+      runtimeState.setControlsVisible(false);
       await tester.pump();
       final paintsAtTransitionStart = contentPaints;
       for (var frame = 0; frame < 10; frame++) {
@@ -93,6 +112,7 @@ void main() {
       }
       expect(contentPaints, paintsAtTransitionStart);
       await tester.pumpAndSettle();
+      expect(tester.getTopLeft(top).dy, lessThan(shown.dy));
       await tester.tapAt(const Offset(40, 40));
       expect(pageTaps, 2);
       expect(backTaps, 1);
@@ -101,7 +121,7 @@ void main() {
       contentColor.value = Colors.red;
       await tester.pump();
       expect(contentPaints, greaterThan(paintsBeforePageUpdate));
-      updateHost(() => runtimeState.setControlsVisible(true));
+      runtimeState.setControlsVisible(true);
       await tester.pump();
       final paintsAtShowStart = contentPaints;
       for (var frame = 0; frame < 10; frame++) {
@@ -109,6 +129,8 @@ void main() {
       }
       expect(contentPaints, paintsAtShowStart);
       await tester.pumpAndSettle();
+      expect(tester.getTopLeft(top), shown);
+      expect(hostBuilds, buildsBeforeToggle);
       debugDefaultTargetPlatformOverride = null;
       expect(tester.takeException(), isNull);
     });

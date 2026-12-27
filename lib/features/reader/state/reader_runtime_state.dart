@@ -24,8 +24,9 @@ class ReaderRuntimeState
   @override
   int get currentPageIndex => _currentPageIndex;
 
-  bool _controlsVisible = false;
-  bool get controlsVisible => _controlsVisible;
+  final _controlsVisible = ValueNotifier<bool>(false);
+  ValueListenable<bool> get controlsVisibility => _controlsVisible;
+  bool get controlsVisible => _controlsVisible.value;
 
   bool _sliderDragging = false;
   bool get sliderDragging => _sliderDragging;
@@ -160,7 +161,7 @@ class ReaderRuntimeState
     _publishPageIndex(_currentPageIndex);
   }
 
-  void setControlsVisible(bool visible) => _controlsVisible = visible;
+  void setControlsVisible(bool visible) => _controlsVisible.value = visible;
 
   void updateSliderDrag(double value) {
     _sliderDragging = true;
@@ -296,5 +297,8 @@ class ReaderRuntimeState
     }
   }
 
-  void dispose() => _pageIndexNotifier.dispose();
+  void dispose() {
+    _controlsVisible.dispose();
+    _pageIndexNotifier.dispose();
+  }
 }

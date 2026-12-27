@@ -998,10 +998,9 @@ class _ReaderPageState extends State<_ReaderChapterPage>
   }
 
   void _toggleControlsVisibility() {
+    if (!mounted) return;
     final nextVisible = !_runtimeState.controlsVisible;
-    _updateReaderState(() {
-      _runtimeState.setControlsVisible(nextVisible);
-    });
+    _runtimeState.setControlsVisible(nextVisible);
     _logReaderEvent(
       'Reader controls toggled',
       source: 'reader_ui',

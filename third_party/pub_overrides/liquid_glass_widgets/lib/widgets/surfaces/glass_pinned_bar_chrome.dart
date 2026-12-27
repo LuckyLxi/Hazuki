@@ -1,14 +1,18 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 
 import '../../src/renderer/liquid_glass_renderer.dart';
+import '../../src/widgets/surfaces/bar_item_style_resolver.dart';
 import '../../src/widgets/surfaces/vertical_bar_title_row.dart';
 import '../interactive/glass_button.dart';
 import '../interactive/glass_button_group.dart';
+import '../overlays/glass_menu.dart';
 import '../overlays/glass_modal_sheet.dart';
 import 'glass_app_bar.dart' show DefaultButtonSettings, GlassAppBar;
 import 'glass_bar_item.dart';
 import 'glass_large_title.dart';
 import 'glass_navigation_shell.dart';
+import 'glass_navigation_stack.dart' show GlassNavigationTitleScope;
 import 'glass_vertical_bar.dart';
 import 'shared/glass_nav_pinned_host.dart'
     show
@@ -173,13 +177,17 @@ class GlassPinnedBarChrome extends StatefulWidget {
     this.backButton = true,
     this.leadingItemsSupplementBackButton = false,
     this.onBack,
+    this.buttonSize,
+    this.toolbarHeight,
     this.buttonSettings,
     this.horizontalInset,
     this.platformViewBackdrop = false,
     this.largeTitleController,
     this.stripRowTop,
+    this.routeTitle,
     this.enabled = true,
-  });
+  })  : assert(buttonSize == null || buttonSize > 0),
+        assert(toolbarHeight == null || toolbarHeight >= 0);
 
   /// Builds the bar from the chrome resolved for this frame.
   final GlassPinnedBarChromeBuilder builder;
@@ -217,6 +225,23 @@ class GlassPinnedBarChrome extends StatefulWidget {
   /// Set this for router-specific semantics such as go_router's
   /// `context.pop()`.
   final VoidCallback? onBack;
+
+  /// Diameter of standalone bar buttons (the automatic back button and
+  /// non-shared items), in logical pixels.
+  ///
+  /// Defaults to [GlassNavPinnedMetrics.backDiameter] (`44.0`) when null.
+  /// Shared multi-item capsules scale proportionally (`buttonSize + 2.0`),
+  /// and custom items ([GlassBarItem.custom]) are constrained to this height
+  /// in a horizontal bar.
+  final double? buttonSize;
+
+  /// Height of the toolbar row in which the pinned chrome sits, in logical
+  /// pixels.
+  ///
+  /// Defaults to [GlassNavPinnedMetrics.toolbarHeight] (`44.0`) when null,
+  /// expanding to at least [buttonSize] when [buttonSize] exceeds the toolbar
+  /// height.
+  final double? toolbarHeight;
 
   /// Glass settings applied to this route's pinned chrome.
   ///
@@ -261,6 +286,14 @@ class GlassPinnedBarChrome extends StatefulWidget {
   /// read.
   final double? stripRowTop;
 
+  /// Plain-text title of this route, displayed in the back-button navigation
+  /// history menu of screens pushed above it.
+  ///
+  /// When null, falls back to any enclosing or sibling
+  /// [GlassNavigationTitleScope] (`.navigationTitle(...)`), then to
+  /// `CupertinoPageRoute.title` (including `GlassPageRoute.title`).
+  final String? routeTitle;
+
   /// Whether this bar participates in pinning at all.
   ///
   /// When false the widget behaves as if no shell were installed: any existing
@@ -285,6 +318,10 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
   /// the page and below anything presented over it.
   final OverlayPortalController _strip = OverlayPortalController()..show();
 
+  /// Whether the route was onstage at the last dependency change. The strip
+  /// follows it after the frame.
+  bool _onstage = true;
+
   GlassNavigationShellState? _shell;
   ModalRoute<dynamic>? _route;
   bool _handedOver = false;
@@ -295,6 +332,34 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
 
   /// The shell notification this bar is currently following, if any.
   Listenable? _chromeChanges;
+
+  /// The enclosing route's [GlassNavigationTitleScope] notifier, if any.
+  ValueNotifier<String?>? _titleScopeNotifier;
+
+  /// Title resolved from an ancestor `.navigationTitle(...)` wrapper, if any.
+  String? _ancestorScopeTitle;
+
+  void _followTitleScope(ValueNotifier<String?>? notifier) {
+    if (identical(_titleScopeNotifier, notifier)) return;
+    _titleScopeNotifier?.removeListener(_onScopedTitleChanged);
+    _titleScopeNotifier = notifier;
+    _titleScopeNotifier?.addListener(_onScopedTitleChanged);
+  }
+
+  void _onScopedTitleChanged() {
+    if (!mounted) return;
+    _sync();
+  }
+
+  String? get _effectiveRouteTitle {
+    final explicit = widget.routeTitle?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    final ancestor = _ancestorScopeTitle?.trim();
+    if (ancestor != null && ancestor.isNotEmpty) return ancestor;
+    final scoped = _titleScopeNotifier?.value?.trim();
+    if (scoped != null && scoped.isNotEmpty) return scoped;
+    return null;
+  }
 
   /// Whether this route shows the automatic back button at all.
   ///
@@ -311,6 +376,29 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // Subscribe to ambient Visibility (including IndexedStack's internal
+    // Visibility.maintain) and TickerMode so switching tabs in an IndexedStack,
+    // StatefulShellRoute.indexedStack, or CupertinoTabScaffold wakes this bar
+    // and re-evaluates which branch owns the pinned chrome.
+    Visibility.of(context);
+    // The strip leaves the overlay while the route is offstage, under an
+    // opaque route: an overlay child layout builder there still lays out every
+    // frame, against the overlay's size from before any resize since, and
+    // asserts (flutter/flutter#192030). A muted ticker alone is not offstage —
+    // an inactive tab's route is muted but still laid out — so the route must
+    // also not be the current one. A portal can't be shown or hidden during
+    // build, so after the frame.
+    final onstage = TickerMode.valuesOf(context).enabled ||
+        (ModalRoute.isCurrentOf(context) ?? true);
+    if (onstage != _onstage) {
+      _onstage = onstage;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _onstage == _strip.isShowing) return;
+        _onstage ? _strip.show() : _strip.hide();
+      });
+    }
+    _ancestorScopeTitle = GlassNavigationTitleScope.maybeTitleOf(context);
+    _followTitleScope(GlassNavigationTitleScope.maybeNotifierOf(context));
     _sync();
   }
 
@@ -334,12 +422,15 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
       _follow();
     }
 
-    // Deliberately no offstage or TickerMode guard here. Flutter builds a newly
-    // pushed route offstage once before the transition starts, and neither
-    // `offstage` nor a muted ticker notifies dependents when it flips back — so
-    // skipping those builds would strand the route unregistered for the whole
-    // transition. Which route is on top is decided by the shell's ordering
-    // instead. (Inactive branches of a nested navigator are a known gap.)
+    // Deliberately keep hidden-branch bars registered with their `registrant`
+    // context rather than skipping registration: Flutter builds a newly pushed
+    // route offstage once before the transition starts, and kept-alive tab
+    // branches (`IndexedStack`, `StatefulShellRoute.indexedStack`,
+    // `CupertinoTabScaffold`) remain mounted across tab switches. The shell
+    // filters inactive branches (`Visibility`, `Offstage`, `TickerMode`) when
+    // ordering routes, and `Visibility.of` / `TickerMode.valuesOf` above notify
+    // the shell whenever a branch becomes active again.
+    //
     // A bar in a presented route — a modal sheet's — is inside the
     // presentation, which comes up over the stack the shell pins across: the
     // presentation is its container, and the bar draws its own chrome.
@@ -371,12 +462,16 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
         leading: widget.leading,
         showsBackButton: _showsBack,
         onBack: widget.onBack,
+        buttonSize: widget.buttonSize,
+        toolbarHeight: widget.toolbarHeight,
         buttonSettings: widget.buttonSettings,
         horizontalInset: widget.horizontalInset,
         platformViewBackdrop: widget.platformViewBackdrop,
         largeTitleController: widget.largeTitleController,
         stripRowTop: widget.stripRowTop,
+        routeTitle: _effectiveRouteTitle,
       ),
+      registrant: context,
     );
   }
 
@@ -410,7 +505,7 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
     final shell = _shell;
     final route = _route;
     final live = widget.enabled && shell != null && route != null;
-    final hoisted = live && shell.isHoisting(route);
+    final hoisted = live && shell.isHoisting(route, registrant: context);
     final presenting = live ? shell.presentingSheetItem(route) : null;
     if (mounted &&
         (hoisted != _handedOver || !identical(presenting, _presenting))) {
@@ -425,12 +520,13 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
     final shell = _shell;
     final route = _route;
     if (shell != null && route != null) {
-      shell.unregister(route);
+      shell.unregister(route, registrant: context);
     }
   }
 
   @override
   void dispose() {
+    _followTitleScope(null);
     _release();
     _unfollow();
     super.dispose();
@@ -439,15 +535,17 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
   /// The back button, or the space it occupied once the shell has it.
   Widget _buildBackButton(
     BuildContext context, {
-    double backSize = GlassNavPinnedMetrics.backDiameter,
+    double? backSize,
   }) {
+    final size =
+        backSize ?? widget.buttonSize ?? GlassNavPinnedMetrics.backDiameter;
     if (_handedOver) {
-      return SizedBox(width: backSize, height: backSize);
+      return SizedBox(width: size, height: size);
     }
     return GlassButton(
       icon: const Icon(CupertinoIcons.back),
-      width: backSize,
-      height: backSize,
+      width: size,
+      height: size,
       iconSize: GlassNavPinnedMetrics.iconSize,
       platformViewBackdrop: widget.platformViewBackdrop,
       label: Localizations.of<CupertinoLocalizations>(
@@ -496,70 +594,99 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
       child: GlassMorphTrigger(
         builder: (context, anchor) {
           if (_isPlaceholder(group)) {
-            return _measuringGroup(group, ambientDirection);
+            return _measuringGroup(context, group, ambientDirection);
           }
 
-          VoidCallback tapOf(GlassBarActionItem item) =>
+          VoidCallback? tapOf(GlassBarActionItem item) =>
               item is GlassBarSheetItem
                   ? () => item.onPresent(anchor)
-                  : item.onTap;
+                  : (item.hasTap ? item.onTap : null);
 
           if (!group.glass) {
             final item = group.items.single;
-            return Semantics(
-              button: true,
-              label: item.label,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: item.enabled ? tapOf(item) : null,
-                child: SizedBox(
-                  height: group.crossExtent,
-                  child: Directionality(
-                    textDirection: ambientDirection,
-                    child: item.content,
+            Widget content = _slot(context, group, item, ambientDirection);
+            if (!item.enabled) {
+              content = Opacity(opacity: 0.5, child: content);
+            }
+            if (item is GlassBarMenuItem) {
+              final hasLabel = item.label != null && item.label!.isNotEmpty;
+              return GlassMenu(
+                menuAlignment: item.menuAlignment,
+                menuWidth: item.menuWidth,
+                menuHeight: item.menuHeight,
+                settings: item.menuSettings,
+                useRootOverlay: item.useRootOverlay,
+                platformViewBackdrop: widget.platformViewBackdrop,
+                autoAdjustToScreen: true,
+                items: item.menuItems,
+                triggerBuilder: (context, toggleMenu) => Semantics(
+                  button: true,
+                  enabled: item.enabled ? null : false,
+                  label: hasLabel ? item.label : null,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: item.enabled ? toggleMenu : null,
+                    child:
+                        hasLabel ? ExcludeSemantics(child: content) : content,
                   ),
                 ),
+              );
+            }
+            if (!item.hasTap) {
+              if (item.label != null && item.label!.isNotEmpty) {
+                return Semantics(
+                  container: true,
+                  label: item.label,
+                  child: ExcludeSemantics(child: content),
+                );
+              }
+              return Semantics(explicitChildNodes: true, child: content);
+            }
+            final hasLabel = item.label != null && item.label!.isNotEmpty;
+            final onTap = item.enabled ? tapOf(item) : null;
+            return Semantics(
+              button: true,
+              enabled: item.enabled ? null : false,
+              label: hasLabel ? item.label : null,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onTap,
+                child: hasLabel ? ExcludeSemantics(child: content) : content,
               ),
             );
           }
-          // For a single-item separate group with a tintColor, fill the capsule
-          // using GlassBodyMode.clear — direct alpha-composite tinting that
-          // preserves the exact design-token hex while retaining the specular
-          // and Fresnel rim, matching iOS 26's coloured bar button behaviour.
-          // The tint replaces the body colour only: it starts from the bar's
-          // button settings, so the capsule keeps the outline and rim its
-          // neighbours get.
-          final tintColor =
-              group.items.length == 1 ? group.items.first.tintColor : null;
-          final groupSettings = tintColor != null
-              ? (DefaultButtonSettings.of(context) ??
-                      const LiquidGlassSettings())
-                  .copyWith(
-                  glassColor: tintColor,
-                  bodyMode: GlassBodyMode.clear,
-                )
-              : null;
+          // Resolve tinted / prominent capsule settings through the same helper
+          // GlassNavPinnedHost uses so in-route and hoisted shells match across
+          // hand-over.
+          final groupSettings = resolveRestingBarGroupSettings(
+            context,
+            glass: group.glass,
+            items: group.items,
+          );
           return GlassButtonGroup.icons(
             platformViewBackdrop: widget.platformViewBackdrop,
             settings: groupSettings,
+            useOwnLayer: groupSettings != null,
             direction: group.axis,
-            borderRadius: GlassNavPinnedMetrics.capsuleRadius,
+            borderRadius: group.borderRadius,
             iconSize: GlassNavPinnedMetrics.iconSize,
             itemPadding: EdgeInsets.zero,
             items: [
               for (final item in group.items)
                 if (item is GlassBarMenuItem)
                   GlassButtonGroupItem.menu(
-                    icon: _slot(group, item, ambientDirection),
+                    icon: _slot(context, group, item, ambientDirection),
                     menuItems: item.menuItems,
                     menuAlignment: item.menuAlignment,
                     menuWidth: item.menuWidth,
                     menuHeight: item.menuHeight,
+                    menuSettings: item.menuSettings,
+                    useRootOverlay: item.useRootOverlay,
                     label: item.label,
                   )
                 else
                   GlassButtonGroupItem(
-                    icon: _slot(group, item, ambientDirection),
+                    icon: _slot(context, group, item, ambientDirection),
                     onTap: tapOf(item),
                     label: item.label,
                     enabled: item.enabled,
@@ -574,10 +701,11 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
   /// An unpainted stand-in the size of one group.
   ///
   /// The placeholder lays out the real content and simply isn't painted, so it
-  /// measures exactly what the pinned cluster measures — including custom
-  /// items of arbitrary width. A fixed width per item would only be correct
-  /// for icons, and would mis-constrain a centred title.
+  /// measures exactly what the pinned cluster measures — including text and
+  /// custom items of arbitrary width. A fixed width per item would only be
+  /// correct for icons, and would mis-constrain a centred title.
   Widget _measuringGroup(
+    BuildContext context,
     GlassNavBarGroup group,
     TextDirection ambientDirection,
   ) {
@@ -590,7 +718,7 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
             mainAxisSize: MainAxisSize.min,
             children: [
               for (final item in group.items)
-                _slot(group, item, ambientDirection),
+                _slot(context, group, item, ambientDirection),
             ],
           ),
         ),
@@ -599,36 +727,33 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
   }
 
   /// One item as the pinned cluster lays it out: icons in a slot matching
-  /// the group's extent, custom content at its own size.
+  /// the group's extent, text items in a padded pill, and custom content at
+  /// its own main-axis size constrained to the group's cross extent.
   Widget _slot(
+    BuildContext context,
     GlassNavBarGroup group,
     GlassBarActionItem item,
     TextDirection ambientDirection,
   ) {
-    return SizedBox(
-      width: item is GlassBarCustomItem
-          ? null
-          : (group.axis == Axis.horizontal
-              ? group.slotExtent
-              : group.crossExtent),
-      height: item is GlassBarCustomItem
-          ? null
-          : (group.axis == Axis.vertical
-              ? group.slotExtent
-              : group.crossExtent),
-      child: Center(
-        child: Directionality(
-          textDirection: ambientDirection,
-          child: item.content,
-        ),
-      ),
+    return buildBarItemSlotContent(
+      context,
+      item: item,
+      crossExtent: group.crossExtent,
+      slotExtent: group.slotExtent,
+      iconSize: GlassNavPinnedMetrics.iconSize,
+      axis: group.axis,
+      imposeCrossExtent: true,
+      restoreDirection: ambientDirection,
     );
   }
 
   /// The leading slot: the back button where the route shows one, followed by
   /// the declared leading groups.
   Widget? _buildLeading(BuildContext context) {
-    final groups = groupGlassNavBarItems(widget.leading);
+    final groups = groupGlassNavBarItems(
+      widget.leading,
+      buttonSize: widget.buttonSize,
+    );
     final slot = <Widget>[
       if (_showsBack) _buildBackButton(context),
       for (final group in groups) _buildGroup(group),
@@ -644,7 +769,10 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
 
   /// The trailing slot: one widget per shell the actions resolve to.
   List<Widget> _buildActions() {
-    final groups = groupGlassNavBarItems(widget.actions);
+    final groups = groupGlassNavBarItems(
+      widget.actions,
+      buttonSize: widget.buttonSize,
+    );
     return [for (final group in groups) _buildGroup(group)];
   }
 
@@ -662,6 +790,7 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
               item is! GlassBarActionItem || item.goesVertical == vertical)
           .toList(),
       axis: vertical ? Axis.vertical : Axis.horizontal,
+      buttonSize: vertical ? null : widget.buttonSize,
     );
   }
 
@@ -815,6 +944,42 @@ class _GlassPinnedBarChromeState extends State<GlassPinnedBarChrome> {
     if (settings != null) {
       bar = DefaultButtonSettings(settings: settings, child: bar);
     }
-    return bar;
+    return _BranchPaintProbe(
+      onPaint: () => _shell?.notifyRegistrantPainted(context),
+      child: bar,
+    );
+  }
+}
+
+class _BranchPaintProbe extends SingleChildRenderObjectWidget {
+  const _BranchPaintProbe({
+    required this.onPaint,
+    required super.child,
+  });
+
+  final VoidCallback onPaint;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderBranchPaintProbe(onPaint: onPaint);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderBranchPaintProbe renderObject,
+  ) {
+    renderObject.onPaint = onPaint;
+  }
+}
+
+class _RenderBranchPaintProbe extends RenderProxyBox {
+  _RenderBranchPaintProbe({required this.onPaint});
+
+  VoidCallback onPaint;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    onPaint();
+    super.paint(context, offset);
   }
 }

@@ -45,7 +45,9 @@ void main() {
             0, 0, 0, 0,
             40, 20, 320, 160,
             0, 0, 1, // No absorption/Fresnel; clear body.
-            model.index.toDouble(), 24, 0, 0, 0, 0,
+            0, 0, 0, 1, // Rim and visibility.
+            0, 0, 0, 0, // Face optics.
+            model.index.toDouble(), 24, 0,
           ];
           for (var i = 0; i < uniforms.length; i++) {
             shader.setFloat(i, uniforms[i]);

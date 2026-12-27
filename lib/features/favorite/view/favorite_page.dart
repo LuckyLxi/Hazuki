@@ -261,9 +261,8 @@ class FavoritePageState extends State<FavoritePage>
     final position = _scrollController.position;
     final nextShowBackToTop = position.pixels > 520;
     if (nextShowBackToTop != _showBackToTop && mounted) {
-      setState(() {
-        _showBackToTop = nextShowBackToTop;
-      });
+      _showBackToTop = nextShowBackToTop;
+      if (!HazukiLiquidGlass.isAvailable) setState(() {});
       widget.actionsBinding?.updateBackToTopVisibility(
         this,
         visible: nextShowBackToTop,

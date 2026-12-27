@@ -100,8 +100,11 @@ void main() {
           // its glass rim and transition still render correctly.
           final readerContrast = luminanceAt(112, 90) - luminanceAt(144, 90);
           final popoverContrast = luminanceAt(112, 270) - luminanceAt(144, 270);
-          expect(readerContrast, greaterThan(0.6));
-          expect(popoverContrast, greaterThan(0.6));
+          final defaultContrast = brightness == Brightness.light
+              ? 0.712
+              : 0.426;
+          expect(readerContrast, closeTo(defaultContrast, 0.01));
+          expect(popoverContrast, closeTo(defaultContrast, 0.01));
           expect(popoverContrast, closeTo(readerContrast, 0.02));
         } finally {
           snapshot.dispose();

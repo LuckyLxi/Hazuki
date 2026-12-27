@@ -2,21 +2,25 @@ import 'package:flutter/cupertino.dart';
 
 import '../../src/renderer/liquid_glass_renderer.dart';
 
+import '../../types/glass_button_style.dart';
 import '../../types/glass_quality.dart';
-import '../containers/glass_card.dart';
+import '../../types/glass_style.dart';
+import '../../src/widgets/overlays/glass_alert_platter.dart';
+import '../../src/widgets/overlays/modal_theme_capture.dart';
+import '../containers/glass_container.dart';
 import '../interactive/glass_button.dart';
-import '../shared/adaptive_liquid_glass_layer.dart';
+import '../../theme/glass_theme.dart';
 import '../../theme/glass_theme_helpers.dart';
 
 /// A glass morphism alert dialog following Apple's iOS design patterns.
 ///
 /// [GlassDialog] provides a modal dialog with liquid glass effect,
-/// composing [GlassCard] and [GlassButton] as building blocks.
+/// composing [GlassContainer.card] and [GlassButton] as building blocks.
 ///
 /// ## Key Features
 ///
 /// - Liquid glass backdrop with blur effect
-/// - Composable design using GlassCard + GlassButton
+/// - Composable design using GlassContainer.card + GlassButton
 /// - iOS-style alert layout
 /// - 1-3 action buttons with smart layout
 /// - Customizable glass settings
@@ -42,6 +46,47 @@ import '../../theme/glass_theme_helpers.dart';
 ///         // Delete logic
 ///         Navigator.pop(context);
 ///       },
+///     ),
+///   ],
+/// );
+/// ```
+///
+/// ### Primary & Secondary Actions
+/// ```dart
+/// GlassDialog.show(
+///   context: context,
+///   title: 'Subscribe to Pro?',
+///   message: 'Unlock offline syncing across all of your devices.',
+///   actions: [
+///     GlassDialogAction(
+///       label: 'Not Now',
+///       onPressed: () => Navigator.pop(context, false),
+///     ),
+///     GlassDialogAction(
+///       label: 'Continue',
+///       isPrimary: true, // Filled with CupertinoTheme.primaryColor + contrast text
+///       onPressed: () => Navigator.pop(context, true),
+///     ),
+///   ],
+/// );
+/// ```
+///
+/// ### Custom Accent Color
+/// ```dart
+/// GlassDialog.show(
+///   context: context,
+///   title: 'Upgrade Plan?',
+///   message: 'Use a custom brand accent on the recommended action.',
+///   actions: [
+///     GlassDialogAction(
+///       label: 'Cancel',
+///       onPressed: () => Navigator.pop(context),
+///     ),
+///     GlassDialogAction(
+///       label: 'Upgrade',
+///       isPrimary: true,
+///       tintColor: CupertinoColors.systemPurple,
+///       onPressed: () => Navigator.pop(context, true),
 ///     ),
 ///   ],
 /// );
@@ -144,11 +189,16 @@ class GlassDialog extends StatelessWidget {
     this.content,
     this.settings,
     this.quality,
-    this.maxWidth = 280,
+    this.maxWidth,
+    this.shape,
+    this.actionShape,
+    this.actionTextStyle,
   }) : assert(
           actions.length > 0 && actions.length <= 3,
           'GlassDialog must have 1-3 actions',
         );
+
+  static const double _classicWidth = 280;
 
   static const _actionButtonShape = LiquidRoundedSuperellipse(borderRadius: 12);
 
@@ -186,8 +236,10 @@ class GlassDialog extends StatelessWidget {
 
   /// Maximum width of the dialog in logical pixels.
   ///
-  /// Defaults to 280 (iOS standard alert width).
-  final double maxWidth;
+  /// If null, follows the active [GlassStyle]: 320 for [GlassStyle.ios26] and
+  /// [GlassStyle.ios27] (the native iOS 26/27 alert width) and 280 for
+  /// [GlassStyle.classic] (the original iOS alert width).
+  final double? maxWidth;
 
   // ===========================================================================
   // Action Properties
@@ -212,9 +264,35 @@ class GlassDialog extends StatelessWidget {
   /// If null, uses [LiquidGlassSettings] defaults.
   final LiquidGlassSettings? settings;
 
+  /// The dialog's shape.
+  ///
+  /// Null keeps the style's default: 34 pt continuous corners on the `ios26`
+  /// and `ios27` alert platter, a 12 pt superellipse on `classic`.
+  final LiquidShape? shape;
+
+  /// The action buttons' shape.
+  ///
+  /// Null keeps the style's default: the native capsule on `ios26` / `ios27`
+  /// (32 pt corners when an accessibility text size wraps the label) and a
+  /// 12 pt superellipse on `classic`. A given shape is kept at every text
+  /// size.
+  final LiquidShape? actionShape;
+
+  /// Merged over the action labels' text style (size, weight, family).
+  ///
+  /// The label's color still follows its role (default, primary/tinted
+  /// contrast, [GlassDialogAction.foregroundColor], destructive, or disabled).
+  /// On `ios26` / `ios27`, `isPrimary` (or an explicit `tintColor`) is
+  /// distinguished by `FontWeight.w600` (and `FontWeight.bold` on `classic`),
+  /// so leaving [TextStyle.fontWeight] null preserves the primary action's
+  /// emphasis.
+  final TextStyle? actionTextStyle;
+
   /// Rendering quality for the glass effect.
   ///
-  /// Defaults to [GlassQuality.standard], which uses backdrop filter rendering.
+  /// Defaults to [GlassQuality.premium] on [GlassStyle.ios27] and
+  /// [GlassStyle.ios26] ([GlassStyle.classic] defaults to
+  /// [GlassQuality.standard]).
   final GlassQuality? quality;
 
   // ===========================================================================
@@ -233,10 +311,18 @@ class GlassDialog extends StatelessWidget {
   /// - [content]: Custom content widget (optional)
   /// - [actions]: Action buttons (required, 1-3 actions)
   /// - [settings]: Glass effect settings (null uses defaults)
-  /// - [quality]: Rendering quality (defaults to standard)
+  /// - [quality]: Rendering quality (null inherits from the ambient layer or
+  ///   [GlassTheme], falling back to standard)
   /// - [barrierDismissible]: Whether tapping outside dismisses (default: false)
-  /// - [barrierColor]: Color of the modal barrier (defaults to black54)
-  /// - [maxWidth]: Maximum width of dialog (default: 280)
+  /// - [barrierColor]: Color of the modal barrier (defaults to the native
+  ///   dimming on `ios26`/`ios27`, and the Cupertino modal barrier color on
+  ///   `classic`)
+  /// - [maxWidth]: Maximum width of dialog (null follows the active style:
+  ///   320 on `ios26`/`ios27`, 280 on `classic`)
+  /// - [shape]: Custom dialog shape (null uses the style default)
+  /// - [actionShape]: Custom action button shape (null uses the style default)
+  /// - [actionTextStyle]: Merged over action label styles (role colors still
+  ///   apply)
   ///
   /// Example:
   /// ```dart
@@ -263,45 +349,121 @@ class GlassDialog extends StatelessWidget {
     String? message,
     Widget? content,
     LiquidGlassSettings? settings,
-    GlassQuality quality = GlassQuality.standard,
+    GlassQuality? quality,
     bool barrierDismissible = false,
     Color? barrierColor,
-    double maxWidth = 280,
+    double? maxWidth,
+    LiquidShape? shape,
+    LiquidShape? actionShape,
+    TextStyle? actionTextStyle,
   }) {
-    return showCupertinoDialog<T>(
+    final capturedThemes = CapturedModalThemes.forNavigator(
+      context,
+      useRootNavigator: true,
+    );
+    final isNative =
+        GlassThemeHelpers.resolveStyle(context) != GlassStyle.classic;
+    final isDark = GlassTheme.brightnessOf(context) == Brightness.dark;
+    final resolvedBarrierColor = barrierColor != null
+        ? CupertinoDynamicColor.resolve(barrierColor, context)
+        : (isNative
+            ? glassAlertBarrierColor(isDark: isDark)
+            : CupertinoDynamicColor.resolve(
+                kCupertinoModalBarrierColor,
+                context,
+              ));
+    return pushGlassAlertRoute<T>(
       context: context,
       barrierDismissible: barrierDismissible,
-      builder: (context) => GlassDialog(
-        title: title,
-        message: message,
-        content: content,
-        actions: actions,
-        settings: settings,
-        quality: quality,
-        maxWidth: maxWidth,
+      barrierColor: resolvedBarrierColor,
+      builder: (dialogContext) => capturedThemes.wrap(
+        GlassDialog(
+          title: title,
+          message: message,
+          content: content,
+          actions: actions,
+          settings: settings,
+          quality: quality,
+          maxWidth: maxWidth,
+          shape: shape,
+          actionShape: actionShape,
+          actionTextStyle: actionTextStyle,
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (GlassThemeHelpers.resolveStyle(context) != GlassStyle.classic) {
+      // ios26 / ios27: the native alert platter.
+      return GlassAlertPlatter(
+        title: title,
+        message: message,
+        content: content,
+        settings: settings,
+        quality: quality,
+        maxWidth: maxWidth,
+        shape: shape,
+        actionShape: actionShape,
+        actionTextStyle: actionTextStyle,
+        actions: [
+          for (final action in actions)
+            GlassAlertPlatterAction(
+              label: action.label,
+              onPressed: action.onPressed,
+              isPrimary: action.isPrimary,
+              isDestructive: action.isDestructive,
+              tintColor: action.tintColor,
+              foregroundColor: action.foregroundColor,
+            ),
+        ],
+      );
+    }
+
+    return wrapGlassAlertSyncedBrightness(
+      context,
+      builder: _buildClassic,
+    );
+  }
+
+  Widget _buildClassic(BuildContext context) {
     // Inherit quality from parent layer if not explicitly set
     final effectiveQuality = GlassThemeHelpers.resolveQuality(
       context,
       widgetQuality: quality,
     );
+    final platterSettings = GlassThemeHelpers.resolveSettings(
+      context,
+      explicit: settings,
+      isOverlayPlatter: true,
+      quality: effectiveQuality,
+    );
+    // The action buttons sit flat on the platter, so they resolve the ambient
+    // surface optics minus the surface's exterior shadow.
+    final buttonSettings = settings ??
+        GlassThemeHelpers.resolveSettings(context)
+            .copyWith(shadow: const [], shadowElevation: 0);
+    final primaryActions = [
+      for (final action in actions)
+        if (action.isPrimary) action,
+    ];
+    final hasSinglePrimary = primaryActions.length == 1;
+    final primaryCallback =
+        hasSinglePrimary ? primaryActions.single.onPressed : null;
 
-    return Center(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: GlassCard(
-          useOwnLayer: true,
-          settings: settings,
-          quality: effectiveQuality,
-          padding: const EdgeInsets.all(20),
-          child: AdaptiveLiquidGlassLayer(
-            settings: settings ?? const LiquidGlassSettings(),
+    return GlassDialogDefaultActionScope(
+      hasPrimaryAction: hasSinglePrimary,
+      onActivatePrimary: primaryCallback,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth ?? _classicWidth),
+          child: GlassContainer.card(
+            useOwnLayer: true,
+            settings: platterSettings,
             quality: effectiveQuality,
+            shape: shape,
+            padding: const EdgeInsets.all(20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -343,7 +505,7 @@ class GlassDialog extends StatelessWidget {
                 const SizedBox(height: 12),
 
                 // Actions
-                _buildActions(context),
+                _buildActions(context, buttonSettings, effectiveQuality),
               ],
             ),
           ),
@@ -352,9 +514,61 @@ class GlassDialog extends StatelessWidget {
     );
   }
 
-  Widget _buildActions(BuildContext context) {
-    // 1-2 actions: Horizontal layout
-    if (actions.length <= 2) {
+  /// Whether every label fits on one line in half the dialog's width.
+  ///
+  /// Mirrors iOS: two actions whose labels would wrap are stacked instead.
+  bool _labelsFitSideBySide(BuildContext context, double width) {
+    if (actions.length < 2) return true;
+    // Two buttons and the 8 pt gap between them; the label keeps clear of
+    // the button's 12 pt corners on both sides.
+    final labelWidth = (width - 8) / 2 - 2 * 12;
+    final baseStyle = DefaultTextStyle.of(context).style;
+    for (final action in actions) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: action.label,
+          style: baseStyle.merge(_labelStyle(action)),
+        ),
+        maxLines: 1,
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      final fits = painter.width <= labelWidth;
+      painter.dispose();
+      if (!fits) return false;
+    }
+    return true;
+  }
+
+  TextStyle _labelStyle(GlassDialogAction action) => TextStyle(
+        fontSize: 16,
+        fontWeight: (action.isPrimary || action.tintColor != null)
+            ? FontWeight.bold
+            : FontWeight.w600,
+      ).merge(actionTextStyle);
+
+  Widget _buildActions(
+    BuildContext context,
+    LiquidGlassSettings buttonSettings,
+    GlassQuality effectiveQuality,
+  ) =>
+      LayoutBuilder(
+        builder: (context, constraints) => _buildActionsIn(
+          context,
+          constraints.maxWidth,
+          buttonSettings,
+          effectiveQuality,
+        ),
+      );
+
+  Widget _buildActionsIn(
+    BuildContext context,
+    double width,
+    LiquidGlassSettings buttonSettings,
+    GlassQuality effectiveQuality,
+  ) {
+    // 1-2 actions: Horizontal layout, unless a label does not fit
+    if (actions.length <= 2 && _labelsFitSideBySide(context, width)) {
       return Row(
         children: actions.asMap().entries.map((entry) {
           final index = entry.key;
@@ -364,14 +578,19 @@ class GlassDialog extends StatelessWidget {
               padding: EdgeInsetsDirectional.only(
                 start: index > 0 ? 8 : 0,
               ),
-              child: _buildActionButton(action, context),
+              child: _buildActionButton(
+                action,
+                context,
+                buttonSettings,
+                effectiveQuality,
+              ),
             ),
           );
         }).toList(),
       );
     }
 
-    // 3 actions: Vertical layout (iOS pattern)
+    // 3 actions, or labels too long for a row: Vertical layout (iOS pattern)
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: actions.asMap().entries.map((entry) {
@@ -381,35 +600,59 @@ class GlassDialog extends StatelessWidget {
           padding: EdgeInsets.only(
             top: index > 0 ? 8 : 0,
           ),
-          child: _buildActionButton(action, context),
+          child: _buildActionButton(
+            action,
+            context,
+            buttonSettings,
+            effectiveQuality,
+          ),
         );
       }).toList(),
     );
   }
 
-  Widget _buildActionButton(GlassDialogAction action, BuildContext context) {
-    // Determine button styling based on action type
+  Widget _buildActionButton(
+    GlassDialogAction action,
+    BuildContext context,
+    LiquidGlassSettings buttonSettings,
+    GlassQuality effectiveQuality,
+  ) {
+    final enabled = action.onPressed != null;
+    final (accentFill: resolvedTint, foregroundColor: labelColor) =
+        resolveGlassAlertActionColors(
+      context,
+      enabled: enabled,
+      isPrimary: action.isPrimary,
+      isDestructive: action.isDestructive,
+      tintColor: action.tintColor,
+      foregroundColor: action.foregroundColor,
+      isClassic: true,
+    );
+    final hasProminentFill = resolvedTint != null;
+
+    // Determine button glow color based on action type
     var glowColor = _defaultGlowColor;
-    if (action.isDestructive) {
+    if (action.isDestructive && resolvedTint == null) {
       glowColor = _destructiveGlowColor;
-    } else if (action.isPrimary) {
+    } else if (action.isPrimary && resolvedTint == null) {
       glowColor = _primaryGlowColor;
     }
 
     return GlassButton.custom(
-      onTap: action.onPressed,
+      onTap: action.onPressed ?? () {},
+      enabled: enabled,
       height: 44,
-      shape: _actionButtonShape,
+      style: hasProminentFill
+          ? GlassButtonStyle.prominent
+          : GlassButtonStyle.filled,
+      tintColor: resolvedTint,
+      shape: actionShape ?? _actionButtonShape,
+      settings: buttonSettings,
+      quality: effectiveQuality,
       glowColor: glowColor,
       child: Text(
         action.label,
-        style: TextStyle(
-          fontSize: 16,
-          fontWeight: action.isPrimary ? FontWeight.bold : FontWeight.w600,
-          color: action.isDestructive
-              ? CupertinoColors.destructiveRed
-              : CupertinoColors.label.resolveFrom(context),
-        ),
+        style: _labelStyle(action).copyWith(color: labelColor),
       ),
     );
   }
@@ -425,27 +668,85 @@ class GlassDialogAction {
     required this.onPressed,
     this.isPrimary = false,
     this.isDestructive = false,
+    this.tintColor,
+    this.foregroundColor,
   });
 
   /// Label text for the button.
   final String label;
 
   /// Callback when the button is pressed.
-  final VoidCallback onPressed;
+  ///
+  /// If null, the action is disabled: it stays in place, ignores taps, and is
+  /// reported as disabled to assistive technology. On [GlassStyle.ios27] and
+  /// [GlassStyle.ios26] a disabled action (including a primary or tinted
+  /// action) reverts to the neutral capsule wash and draws its title in
+  /// [CupertinoColors.tertiaryLabel], matching a disabled `UIAlertAction`; on
+  /// [GlassStyle.classic] the button is dimmed like any disabled [GlassButton].
+  final VoidCallback? onPressed;
 
   /// Whether this is the primary (recommended) action.
   ///
-  /// Primary actions are displayed with bold text and blue glow.
-  /// Typically used for the positive/affirmative action.
+  /// Mirrors UIKit's `UIAlertController.preferredAction` and SwiftUI's
+  /// `.keyboardShortcut(.defaultAction)` inside `.alert`:
+  /// - On [GlassStyle.ios27] and [GlassStyle.ios26], an enabled non-destructive
+  ///   primary action fills its capsule with [tintColor] (defaulting to
+  ///   `CupertinoTheme.of(context).primaryColor`) and draws `FontWeight.w600`
+  ///   luminance-contrasted white or black text (overridable via
+  ///   [foregroundColor]).
+  /// - If [isDestructive] is also true (and [tintColor] is null), the action
+  ///   keeps the neutral capsule with `FontWeight.w600` red text, matching
+  ///   native iOS 26/27.
+  /// - When disabled (`onPressed == null`), the capsule reverts to the neutral
+  ///   wash with [CupertinoColors.tertiaryLabel] text.
+  /// - When a single primary action is present and enabled, pressing the
+  ///   hardware `Return` / `Enter` key activates it directly (unless another
+  ///   button or a text input inside [GlassDialog.content] handles the key).
+  /// - On [GlassStyle.classic], renders a prominent tinted [GlassButton].
+  ///
+  /// Apple HIG recommends marking at most one action per dialog as primary.
   ///
   /// Defaults to false.
   final bool isPrimary;
 
   /// Whether this is a destructive action.
   ///
-  /// Destructive actions are displayed with red text and red glow.
+  /// Destructive actions are displayed with red text inside the neutral capsule
+  /// on [GlassStyle.ios27] / [GlassStyle.ios26] (and red text/glow on
+  /// [GlassStyle.classic]), unless an explicit [tintColor] is also supplied.
   /// Typically used for delete, remove, or other dangerous actions.
   ///
   /// Defaults to false.
   final bool isDestructive;
+
+  /// Optional custom accent fill color for this action.
+  ///
+  /// Supports [CupertinoDynamicColor], resolved against the active
+  /// [BuildContext].
+  /// - When [isPrimary] is true (and [isDestructive] is false), [tintColor]
+  ///   overrides the default `CupertinoTheme.of(context).primaryColor` fill.
+  /// - When set on a non-primary or destructive action, explicitly fills that
+  ///   action's capsule with [tintColor] while enabled.
+  /// - When disabled (`onPressed == null`), ignored so disabled actions revert
+  ///   to the neutral capsule wash on `ios27`/`ios26` (and neutral dimmed glass
+  ///   on `classic`).
+  ///
+  /// In `MaterialApp`, `CupertinoTheme.of(context).primaryColor` already
+  /// bridges `Theme.of(context).colorScheme.primary` automatically, so
+  /// `isPrimary: true` follows your Material theme without setting [tintColor];
+  /// set [tintColor] to override it with any custom color.
+  final Color? tintColor;
+
+  /// Optional label color override when this action is enabled.
+  ///
+  /// Supports [CupertinoDynamicColor], resolved against the active
+  /// [BuildContext]. When null, filled capsules with alpha `> 0.5`
+  /// automatically select high-contrast [CupertinoColors.white] or
+  /// [CupertinoColors.black] based on luminance (`> 0.55` flips to black),
+  /// destructive neutral actions use [CupertinoColors.systemRed], and plain
+  /// actions use [CupertinoColors.label].
+  ///
+  /// Ignored when disabled (`onPressed == null`), where [GlassStyle.ios27] and
+  /// [GlassStyle.ios26] use [CupertinoColors.tertiaryLabel].
+  final Color? foregroundColor;
 }

@@ -8,9 +8,13 @@
 import 'dart:ui' as ui;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
+import '../../engine/multi_shader_builder.dart';
+import '../../engine/shaders.dart';
 import '../../renderer/liquid_glass_renderer.dart';
 import '../../types/glass_interaction_behavior.dart';
 import '../../../types/glass_quality.dart';
+import '../../../utils/indicator_jelly.dart';
+import '../../../utils/indicator_lens.dart';
 import '../../../widgets/shared/adaptive_liquid_glass_layer.dart';
 import '../../../widgets/shared/glass_content_aware_scope.dart';
 import '../../../theme/glass_theme_data.dart';
@@ -26,8 +30,10 @@ import 'tab_bar_bottom_internal.dart'
         BottomBarExtraBtn,
         BottomBarTabItem,
         TabIndicator,
-        kBottomBarGlassDefaults,
-        resolveBarLabelColor;
+        resolveActiveLensTabColors,
+        resolveBarGlassSettings,
+        resolveBarLabelColor,
+        resolveDefaultSelectedTabColor;
 import '../../../widgets/surfaces/shared/tab_bar_accessory_placement.dart';
 import 'tab_bar_layout_utils.dart';
 
@@ -46,9 +52,9 @@ class TabBarBottomLayout extends StatefulWidget {
     this.bottomAccessoryEnabled = true,
     this.bottomAccessorySpacing = 6.0,
     this.spacing = 8,
-    this.horizontalPadding = 20,
+    this.horizontalPadding = 21,
     this.verticalPadding = 20,
-    this.barHeight = 64,
+    this.barHeight = 62,
     this.barBorderRadius = _kDefaultBorderRadius,
     this.tabPadding = const EdgeInsets.symmetric(horizontal: 4),
     this.iconLabelSpacing = 4,
@@ -59,6 +65,8 @@ class TabBarBottomLayout extends StatefulWidget {
     this.indicatorColor,
     this.indicatorSettings,
     this.indicatorPinchStrength = 0.4,
+    this.indicatorJelly,
+    this.indicatorLens = IndicatorLensOptics.native,
     this.selectedIconColor,
     this.unselectedIconColor,
     this.selectedLabelColor,
@@ -74,7 +82,7 @@ class TabBarBottomLayout extends StatefulWidget {
     this.glowOpacity = 0.6,
     this.quality,
     this.backgroundQuality,
-    this.magnification = 1.15,
+    this.magnification = 1.16,
     this.innerBlur = 0.0,
     this.maskingQuality = MaskingQuality.high,
     this.backgroundKey,
@@ -117,6 +125,19 @@ class TabBarBottomLayout extends StatefulWidget {
   final Color? indicatorColor;
   final LiquidGlassSettings? indicatorSettings;
   final double indicatorPinchStrength;
+
+  /// Physics of the native iOS jelly that stretches the indicator while it
+  /// travels and squishes it when it lands.
+  ///
+  /// Defaults to [IndicatorJellyPhysics.native], measured from UIKit. Change
+  /// single values with [IndicatorJellyPhysics.copyWith], or pass
+  /// [IndicatorJellyPhysics.disabled] for the classic velocity squash.
+  final IndicatorJellyPhysics? indicatorJelly;
+
+  /// Optics of the lifted lens. The native lens runs where
+  /// [TabIndicator.supportsNativeLens] holds; elsewhere the indicator keeps
+  /// its single-pass refraction.
+  final IndicatorLensOptics indicatorLens;
   final Color? selectedIconColor;
   final Color? unselectedIconColor;
   final Color? selectedLabelColor;
@@ -158,11 +179,7 @@ class TabBarBottomLayout extends StatefulWidget {
   State<TabBarBottomLayout> createState() => _TabBarBottomLayoutState();
 }
 
-class _TabBarBottomLayoutState extends State<TabBarBottomLayout>
-    with TickerProviderStateMixin {
-  // Delegate to the shared const — single source of truth in tab_bar_bottom_internal.dart.
-  // Both bars reference kBottomBarGlassDefaults so their glass is guaranteed identical.
-  static const _defaultGlassSettings = kBottomBarGlassDefaults;
+class _TabBarBottomLayoutState extends State<TabBarBottomLayout> {
   static const _kGestureRegionKey = ValueKey<String>(
     'glass_tab_bar_gesture_region',
   );
@@ -170,24 +187,44 @@ class _TabBarBottomLayoutState extends State<TabBarBottomLayout>
   /// Lays out the tab [Row] in physical (LTR) order regardless of the ambient
   /// direction, so the first child is on the left — matching the indicator and
   /// gesture coordinate space. RTL ordering is carried by the reversed tab data
-  /// in [_buildBar], not by the ambient direction of these Rows. Scoping the
-  /// pin to the Rows keeps `Directionality.of(context)` intact for the rest of
-  /// the subtree (notably [indicatorExpansion] / [tabPadding] resolution).
+  /// in [_buildBar], not by the layout direction of these Rows. Setting
+  /// `Row(textDirection: TextDirection.ltr)` directly (without overriding the
+  /// inherited [Directionality]) preserves `Directionality.of(context)` on
+  /// descendant [FocusNode]s and [Semantics], so RTL keyboard focus traversal
+  /// (`ReadingOrderTraversalPolicy`) visits the first (rightmost) tab first.
   static Widget _ltrTabRow({required List<Widget> children}) {
-    return Directionality(
+    return Row(
       textDirection: TextDirection.ltr,
-      child: Row(children: children),
+      children: children,
     );
   }
+
+  Widget? _tabContent;
 
   @override
   void initState() {
     super.initState();
+    if (widget.extraButton != null && ui.ImageFilter.isShaderFilterSupported) {
+      MultiShaderBuilder.precacheShader(ShaderKeys.pairGeometry);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tabContent = null;
   }
 
   @override
   void didUpdateWidget(covariant TabBarBottomLayout oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final key = widget.extraButton?.tabContentKey;
+    if (key == null ||
+        !identical(key, oldWidget.extraButton?.tabContentKey) ||
+        widget.selectedIndex != oldWidget.selectedIndex ||
+        widget.extraButton?.selected != oldWidget.extraButton?.selected) {
+      _tabContent = null;
+    }
   }
 
   GlassTabBarExtraButton _resolvedExtraButtonConfig() {
@@ -238,9 +275,10 @@ class _TabBarBottomLayoutState extends State<TabBarBottomLayout>
     );
     final effectiveInteractionGlowColor = glow.color;
 
+    final bool isLight = GlassTheme.brightnessOf(context) == Brightness.light;
     final dynamicLabelColor = resolveBarLabelColor(context, darkAmount);
-    final resolvedSelectedIconColor =
-        widget.selectedIconColor ?? dynamicLabelColor;
+    final resolvedSelectedIconColor = widget.selectedIconColor ??
+        resolveDefaultSelectedTabColor(context, dynamicLabelColor);
     final resolvedUnselectedIconColor =
         widget.unselectedIconColor ?? dynamicLabelColor;
 
@@ -253,7 +291,13 @@ class _TabBarBottomLayoutState extends State<TabBarBottomLayout>
     final effectiveGlowSpreadRadius = resolvedGlowColors.glowSpreadRadius;
     final effectiveGlowOpacity = resolvedGlowColors.glowOpacity;
 
-    final effectiveSettings = widget.settings ?? _defaultGlassSettings;
+    final effectiveSettings = resolveBarGlassSettings(context, widget.settings);
+    final nativeLens = widget.indicatorLens.enabled &&
+        TabIndicator.supportsNativeLens(
+          quality: effectiveQuality,
+          platformViewBackdrop: widget.platformViewBackdrop,
+          maskingQuality: widget.maskingQuality,
+        );
 
     // RTL support.
     //
@@ -303,6 +347,7 @@ class _TabBarBottomLayoutState extends State<TabBarBottomLayout>
             final resolvedExtraButton = widget.extraButton != null
                 ? _resolvedExtraButtonConfig()
                 : null;
+            final bool extraSelected = resolvedExtraButton?.selected == true;
             final extraPlacement = resolvedExtraButton?.placement ??
                 GlassExtraButtonPlacement.right;
             final extraOnLeft =
@@ -338,7 +383,9 @@ class _TabBarBottomLayoutState extends State<TabBarBottomLayout>
                               // not the indicator pill (effectiveQuality).
                               quality: effectiveBackgroundQuality,
                               iconColor: resolvedExtraButton.iconColor ??
-                                  resolvedUnselectedIconColor,
+                                  (extraSelected
+                                      ? resolvedSelectedIconColor
+                                      : resolvedUnselectedIconColor),
                               enableBlend: widget.enableBlend,
                               borderRadius: widget.barBorderRadius ==
                                       TabBarBottomLayout._kDefaultBorderRadius
@@ -350,27 +397,24 @@ class _TabBarBottomLayoutState extends State<TabBarBottomLayout>
                         )
                       : null;
 
-                  final tabPill = Positioned(
-                    left: expandedTabLeft,
-                    top: 0,
-                    width: tabPillW,
-                    height: widget.barHeight,
-                    // Keep the pill un-clipped so press interactions
-                    // can overflow horizontally the same way
-                    // GlassTabBar.searchable does.
-                    child: SizedBox(
-                      width: tabPillW,
-                      height: widget.barHeight,
-                      child: TabIndicator(
+                  final reuseTabs =
+                      resolvedExtraButton?.tabContentKey != null &&
+                          darkAmount == null;
+                  final tabContent = (reuseTabs ? _tabContent : null) ??
+                      TabIndicator(
                         quality: effectiveQuality,
                         backgroundQuality: effectiveBackgroundQuality,
                         springDescription: widget.springDescription,
-                        visible: widget.showIndicator,
+                        visible: widget.showIndicator && !extraSelected,
+                        showDuringDragWhenHidden:
+                            widget.showIndicator && extraSelected,
                         tabIndex: selectedIndex,
                         tabCount: tabs.length,
                         indicatorColor: widget.indicatorColor,
                         indicatorSettings: widget.indicatorSettings,
                         indicatorPinchStrength: widget.indicatorPinchStrength,
+                        indicatorJelly: widget.indicatorJelly,
+                        lensOptics: nativeLens ? widget.indicatorLens : null,
                         onTabChanged: onTabSelected,
                         barHeight: widget.barHeight,
                         barBorderRadius: widget.barBorderRadius,
@@ -414,7 +458,8 @@ class _TabBarBottomLayoutState extends State<TabBarBottomLayout>
                                   glowBlurRadius: widget.glowBlurRadius,
                                   glowSpreadRadius: widget.glowSpreadRadius,
                                   glowOpacity: widget.glowOpacity,
-                                  semanticsSelected: i == selectedIndex,
+                                  semanticsSelected:
+                                      !extraSelected && i == selectedIndex,
                                   onTap: null,
                                   // Pointer selection stays with the
                                   // indicator; this is the tap action a screen
@@ -426,16 +471,33 @@ class _TabBarBottomLayoutState extends State<TabBarBottomLayout>
                               ),
                           ],
                         ),
-                        selectedTabBuilder: (context, intensity, alignment) =>
+                        selectedTabBuilder: (ctx, intensity, alignment) =>
                             _buildSelectedTabs(
+                                ctx,
+                                isLight,
+                                dynamicLabelColor,
                                 intensity,
                                 alignment,
                                 tabs,
                                 resolvedSelectedIconColor,
-                                resolvedUnselectedIconColor),
+                                resolvedUnselectedIconColor,
+                                uniformScale: nativeLens),
                         magnification: widget.magnification,
                         innerBlur: widget.innerBlur,
-                      ),
+                      );
+                  _tabContent = reuseTabs ? tabContent : null;
+                  final tabPill = Positioned(
+                    left: expandedTabLeft,
+                    top: 0,
+                    width: tabPillW,
+                    height: widget.barHeight,
+                    // Keep the pill un-clipped so press interactions
+                    // can overflow horizontally the same way
+                    // GlassTabBar.searchable does.
+                    child: SizedBox(
+                      width: tabPillW,
+                      height: widget.barHeight,
+                      child: tabContent,
                     ),
                   );
 
@@ -482,50 +544,82 @@ class _TabBarBottomLayoutState extends State<TabBarBottomLayout>
     );
   }
 
+  static double _tabProximityScale(double pillTabIndex, int i, double scale) {
+    final dist = (pillTabIndex - i).abs();
+    final t = 1.0 - ((dist - 0.52) / 0.36).clamp(0.0, 1.0);
+    final proximity = t * t * (3.0 - 2.0 * t);
+    return ui.lerpDouble(1.0, scale, proximity) ?? 1.0;
+  }
+
   Widget _buildSelectedTabs(
+      BuildContext context,
+      bool isLight,
+      Color dynamicLabelColor,
       double intensity,
       Alignment alignment,
       List<GlassTab> tabs,
       Color resolvedSelectedIconColor,
-      Color resolvedUnselectedIconColor) {
+      Color resolvedUnselectedIconColor,
+      {bool uniformScale = false}) {
+    // The native lens magnifies every item alike on its own centre (UIKit
+    // scales each selected-copy button by the same factor); the single-pass
+    // refraction tapers the zoom off with the distance to the pill instead.
     final scale = ui.lerpDouble(1.0, widget.magnification, intensity) ?? 1.0;
 
     final currentTabFloat = ((alignment.x + 1) / 2) * tabs.length;
     final affectedStart =
         (currentTabFloat - 1).floor().clamp(0, tabs.length - 1);
     final affectedEnd = (currentTabFloat + 1).ceil().clamp(0, tabs.length - 1);
+    final pillTabIndex = tabs.length <= 1
+        ? 0.0
+        : ((alignment.x + 1.0) * 0.5) * (tabs.length - 1);
+    final activeColors = resolveActiveLensTabColors(
+      context: context,
+      isLight: isLight,
+      intensity: intensity,
+      indicatorColor: widget.indicatorColor,
+      indicatorSettings: widget.indicatorSettings,
+      restingIconColor: resolvedSelectedIconColor,
+      restingLabelColor: widget.selectedLabelColor,
+      dynamicLabelColor: dynamicLabelColor,
+      fallbackLabelColor: widget.textStyle?.color,
+    );
 
-    return ExcludeSemantics(
-      child: _ltrTabRow(
-        children: [
-          for (var i = 0; i < tabs.length; i++)
-            Expanded(
-              child: (i >= affectedStart && i <= affectedEnd)
-                  ? Transform.scale(
-                      scale: scale,
-                      child: BottomBarTabItem(
-                        tab: tabs[i],
-                        selected: true,
-                        selectedIconColor: resolvedSelectedIconColor,
-                        unselectedIconColor: resolvedUnselectedIconColor,
-                        selectedLabelColor: widget.selectedLabelColor,
-                        unselectedLabelColor: widget.unselectedLabelColor,
-                        selectedLabelStyle: widget.selectedLabelStyle,
-                        unselectedLabelStyle: widget.unselectedLabelStyle,
-                        iconSize: widget.iconSize,
-                        labelFontSize: widget.labelFontSize,
-                        textStyle: widget.textStyle,
-                        iconLabelSpacing: widget.iconLabelSpacing,
-                        glowDuration: widget.glowDuration,
-                        glowBlurRadius: widget.glowBlurRadius,
-                        glowSpreadRadius: widget.glowSpreadRadius,
-                        glowOpacity: widget.glowOpacity,
-                        onTap: null,
-                      ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-        ],
+    return ExcludeFocus(
+      child: ExcludeSemantics(
+        child: _ltrTabRow(
+          children: [
+            for (var i = 0; i < tabs.length; i++)
+              Expanded(
+                child: (i >= affectedStart && i <= affectedEnd)
+                    ? Transform.scale(
+                        scale: uniformScale
+                            ? scale
+                            : _tabProximityScale(pillTabIndex, i, scale),
+                        child: BottomBarTabItem(
+                          tab: tabs[i],
+                          selected: true,
+                          selectedIconColor: activeColors.iconColor,
+                          unselectedIconColor: resolvedUnselectedIconColor,
+                          selectedLabelColor: activeColors.labelColor,
+                          unselectedLabelColor: widget.unselectedLabelColor,
+                          selectedLabelStyle: widget.selectedLabelStyle,
+                          unselectedLabelStyle: widget.unselectedLabelStyle,
+                          iconSize: widget.iconSize,
+                          labelFontSize: widget.labelFontSize,
+                          textStyle: widget.textStyle,
+                          iconLabelSpacing: widget.iconLabelSpacing,
+                          glowDuration: widget.glowDuration,
+                          glowBlurRadius: widget.glowBlurRadius,
+                          glowSpreadRadius: widget.glowSpreadRadius,
+                          glowOpacity: widget.glowOpacity,
+                          onTap: null,
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+          ],
+        ),
       ),
     );
   }

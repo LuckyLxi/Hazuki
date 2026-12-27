@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'glass_focus_ring_painter.dart';
 
 /// A shared accessibility and focus region for interactive glass widgets.
@@ -45,12 +46,16 @@ class GlassFocusRegion extends StatefulWidget {
     this.canRequestFocus = true,
     this.autofocus = false,
     this.semanticLabel,
+    this.semanticsIdentifier,
     this.isButton = false,
     this.isSlider = false,
     this.tracksSelection = false,
     this.isSelected = false,
     this.toggled,
+    this.checked,
     this.onKeyboardActivate,
+    this.onKeyboardIncrease,
+    this.onKeyboardDecrease,
     this.semanticOnTap,
     this.semanticOnLongPress,
     this.semanticValue,
@@ -83,12 +88,16 @@ class GlassFocusRegion extends StatefulWidget {
         canRequestFocus = false,
         autofocus = false,
         semanticLabel = null,
+        semanticsIdentifier = null,
         isButton = false,
         isSlider = false,
         tracksSelection = false,
         isSelected = false,
         toggled = null,
+        checked = null,
         onKeyboardActivate = null,
+        onKeyboardIncrease = null,
+        onKeyboardDecrease = null,
         semanticOnTap = null,
         semanticOnLongPress = null,
         semanticValue = null,
@@ -143,6 +152,10 @@ class GlassFocusRegion extends StatefulWidget {
   /// control itself (e.g. a list tile's title and subtitle).
   final String? semanticLabel;
 
+  /// A stable identifier for this region's semantics node, for UI test
+  /// automation. Never announced. If null, no identifier is set.
+  final String? semanticsIdentifier;
+
   /// Whether this region should announce as a button to screen readers.
   final bool isButton;
 
@@ -164,8 +177,29 @@ class GlassFocusRegion extends StatefulWidget {
   /// The toggled state (for switches). If null, this semantic is not applied.
   final bool? toggled;
 
+  /// The checked state of a radio button: when non-null the region reads as
+  /// a checked or unchecked item of a mutually exclusive group, in place of
+  /// the button role, which takes precedence over a checked state on macOS
+  /// (the bridge gives `button` its role first). If null, this semantic is
+  /// not applied.
+  final bool? checked;
+
   /// Callback fired when the user presses Space or Enter while focused.
   final VoidCallback? onKeyboardActivate;
+
+  /// Callback fired when the user presses the arrow key that increases an
+  /// adjustable control (such as a slider) while focused: Up, or the
+  /// trailing arrow (Right in a left-to-right layout, Left in right-to-left).
+  ///
+  /// When this or [onKeyboardDecrease] is set, the region handles the arrow
+  /// keys, which otherwise move focus. Under [NavigationMode.directional]
+  /// it handles Left and Right only, and Up and Down still move focus.
+  final VoidCallback? onKeyboardIncrease;
+
+  /// Callback fired when the user presses the arrow key that decreases an
+  /// adjustable control while focused: Down, or the leading arrow. See
+  /// [onKeyboardIncrease].
+  final VoidCallback? onKeyboardDecrease;
 
   /// Callback fired when screen readers invoke a tap.
   final VoidCallback? semanticOnTap;
@@ -204,14 +238,150 @@ class _GlassFocusRegionState extends State<GlassFocusRegion> {
   bool _hadRecentPointerEvent = false;
   bool _suppressRing = false;
 
-  late final ValueNotifier<bool> _isFocusedNotifier;
-  late final ValueNotifier<bool> _isHoveredNotifier;
+  late ValueNotifier<bool> _isFocusedNotifier;
+  late ValueNotifier<bool> _isHoveredNotifier;
 
   // null in observe mode; owned or adopted in interactive mode.
   FocusNode? _internalFocusNode;
+  bool _ownsFocusNode = false;
+
+  // Non-null only while actively listening to an observed node.
+  FocusNode? _observedNode;
+  bool _listeningHighlightMode = false;
 
   bool _ownsFocusNotifier = false;
   bool _ownsHoverNotifier = false;
+
+  void _ensureInteractiveActions() {
+    if (_actions.isNotEmpty) return;
+    _actions = <Type, Action<Intent>>{
+      ActivateIntent: CallbackAction<Intent>(
+        onInvoke: (Intent intent) {
+          widget.onKeyboardActivate?.call();
+          return null;
+        },
+      ),
+      _AdjustIntent: CallbackAction<_AdjustIntent>(
+        onInvoke: (_AdjustIntent intent) {
+          _adjust(intent.direction);
+          return null;
+        },
+      ),
+    };
+  }
+
+  void _syncNotifiers({required bool initial, required bool observeMode}) {
+    final extFocus = observeMode ? null : widget.isFocusedNotifier;
+    if (initial) {
+      if (extFocus != null) {
+        _isFocusedNotifier = extFocus;
+        _ownsFocusNotifier = false;
+      } else {
+        _isFocusedNotifier = ValueNotifier(false);
+        _ownsFocusNotifier = true;
+      }
+    } else if (extFocus != null) {
+      if (!identical(_isFocusedNotifier, extFocus)) {
+        if (_ownsFocusNotifier) _isFocusedNotifier.dispose();
+        _isFocusedNotifier = extFocus;
+        _ownsFocusNotifier = false;
+      }
+    } else if (!_ownsFocusNotifier) {
+      _isFocusedNotifier = ValueNotifier(false);
+      _ownsFocusNotifier = true;
+    }
+
+    final extHover = observeMode ? null : widget.isHoveredNotifier;
+    if (initial) {
+      if (extHover != null) {
+        _isHoveredNotifier = extHover;
+        _ownsHoverNotifier = false;
+      } else {
+        _isHoveredNotifier = ValueNotifier(false);
+        _ownsHoverNotifier = true;
+      }
+    } else if (extHover != null) {
+      if (!identical(_isHoveredNotifier, extHover)) {
+        if (_ownsHoverNotifier) _isHoveredNotifier.dispose();
+        _isHoveredNotifier = extHover;
+        _ownsHoverNotifier = false;
+      }
+    } else if (!_ownsHoverNotifier) {
+      _isHoveredNotifier = ValueNotifier(false);
+      _ownsHoverNotifier = true;
+    }
+  }
+
+  void _teardownObserveMode({bool resetOwnedFocus = false}) {
+    final wasObserving = _observedNode != null || _listeningHighlightMode;
+    if (_observedNode != null) {
+      _observedNode!.removeListener(_onObservedFocusChange);
+      _observedNode = null;
+    }
+    if (_listeningHighlightMode) {
+      FocusManager.instance.removeHighlightModeListener(_onHighlightModeChange);
+      _listeningHighlightMode = false;
+    }
+    _hadRecentPointerEvent = false;
+    _suppressRing = false;
+    if (resetOwnedFocus && wasObserving && _ownsFocusNotifier) {
+      _isFocusedNotifier.value = false;
+    }
+  }
+
+  void _teardownInteractiveFocusNode() {
+    if (_ownsFocusNode) {
+      _internalFocusNode?.dispose();
+    }
+    _internalFocusNode = null;
+    _ownsFocusNode = false;
+  }
+
+  void _configureObserveMode({required bool initial}) {
+    _teardownInteractiveFocusNode();
+    _syncNotifiers(initial: initial, observeMode: true);
+    if (!identical(_observedNode, widget.observedFocusNode)) {
+      _observedNode?.removeListener(_onObservedFocusChange);
+      _observedNode = widget.observedFocusNode;
+      _observedNode!.addListener(_onObservedFocusChange);
+      _hadRecentPointerEvent = false;
+      _suppressRing = false;
+      if (!initial) {
+        _onObservedFocusChange();
+      }
+    }
+    if (!_listeningHighlightMode) {
+      FocusManager.instance.addHighlightModeListener(_onHighlightModeChange);
+      _listeningHighlightMode = true;
+    }
+  }
+
+  void _configureInteractiveMode({
+    required bool initial,
+    bool canRequestFocusChanged = false,
+  }) {
+    _teardownObserveMode(resetOwnedFocus: !initial);
+    _syncNotifiers(initial: initial, observeMode: false);
+    _ensureInteractiveActions();
+
+    final extNode = widget.focusNode;
+    if (extNode != null) {
+      final adoptedNew = !identical(_internalFocusNode, extNode);
+      if (adoptedNew) {
+        _teardownInteractiveFocusNode();
+        _internalFocusNode = extNode;
+        _ownsFocusNode = false;
+      }
+      if (adoptedNew || canRequestFocusChanged) {
+        _internalFocusNode!.canRequestFocus = widget.canRequestFocus;
+      }
+    } else if (!_ownsFocusNode || _internalFocusNode == null) {
+      _internalFocusNode = FocusNode(canRequestFocus: widget.canRequestFocus);
+      _ownsFocusNode = true;
+    } else if (canRequestFocusChanged) {
+      _internalFocusNode!.canRequestFocus = widget.canRequestFocus;
+    }
+  }
 
   @override
   void initState() {
@@ -222,42 +392,49 @@ class _GlassFocusRegionState extends State<GlassFocusRegion> {
       // We also listen to FocusManager.highlightMode so the ring only shows for
       // keyboard-driven focus — not mouse clicks. This mirrors iOS 26 behaviour
       // where text field rings are only visible to keyboard/external-keyboard users.
-      _isFocusedNotifier = ValueNotifier(false); // starts hidden
-      _ownsFocusNotifier = true;
-      _isHoveredNotifier = ValueNotifier(false);
-      _ownsHoverNotifier = true;
-      widget.observedFocusNode!.addListener(_onObservedFocusChange);
-      FocusManager.instance.addHighlightModeListener(_onHighlightModeChange);
+      _configureObserveMode(initial: true);
       return;
     }
 
     // Interactive mode.
-    _internalFocusNode =
-        widget.focusNode ?? FocusNode(canRequestFocus: widget.canRequestFocus);
-    if (widget.focusNode != null) {
-      widget.focusNode!.canRequestFocus = widget.canRequestFocus;
-    }
-    if (widget.isFocusedNotifier != null) {
-      _isFocusedNotifier = widget.isFocusedNotifier!;
-    } else {
-      _isFocusedNotifier = ValueNotifier(false);
-      _ownsFocusNotifier = true;
-    }
-    if (widget.isHoveredNotifier != null) {
-      _isHoveredNotifier = widget.isHoveredNotifier!;
-    } else {
-      _isHoveredNotifier = ValueNotifier(false);
-      _ownsHoverNotifier = true;
-    }
-    _actions = <Type, Action<Intent>>{
-      ActivateIntent: CallbackAction<Intent>(
-        onInvoke: (Intent intent) {
-          widget.onKeyboardActivate?.call();
-          return null;
-        },
-      ),
-    };
+    _configureInteractiveMode(initial: true);
   }
+
+  /// Up increases and Down decreases; Left and Right follow the reading
+  /// direction, as Flutter's Slider handles them.
+  void _adjust(AxisDirection direction) {
+    final isRtl = Directionality.maybeOf(context) == TextDirection.rtl;
+    final increase = switch (direction) {
+      AxisDirection.up => true,
+      AxisDirection.down => false,
+      AxisDirection.left => isRtl,
+      AxisDirection.right => !isRtl,
+    };
+    (increase ? widget.onKeyboardIncrease : widget.onKeyboardDecrease)?.call();
+  }
+
+  bool get _adjustsWithArrows =>
+      widget.onKeyboardIncrease != null || widget.onKeyboardDecrease != null;
+
+  static const Map<ShortcutActivator, Intent> _arrowShortcuts =
+      <ShortcutActivator, Intent>{
+    SingleActivator(LogicalKeyboardKey.arrowUp):
+        _AdjustIntent(AxisDirection.up),
+    SingleActivator(LogicalKeyboardKey.arrowDown):
+        _AdjustIntent(AxisDirection.down),
+    SingleActivator(LogicalKeyboardKey.arrowLeft):
+        _AdjustIntent(AxisDirection.left),
+    SingleActivator(LogicalKeyboardKey.arrowRight):
+        _AdjustIntent(AxisDirection.right),
+  };
+
+  static const Map<ShortcutActivator, Intent> _directionalArrowShortcuts =
+      <ShortcutActivator, Intent>{
+    SingleActivator(LogicalKeyboardKey.arrowLeft):
+        _AdjustIntent(AxisDirection.left),
+    SingleActivator(LogicalKeyboardKey.arrowRight):
+        _AdjustIntent(AxisDirection.right),
+  };
 
   /// Called by the observed [FocusNode] listener in observe mode.
   /// Only activates the ring when focus is keyboard-driven.
@@ -299,54 +476,55 @@ class _GlassFocusRegionState extends State<GlassFocusRegion> {
     super.didUpdateWidget(oldWidget);
 
     if (widget._isObserveMode) {
-      // Rewire the listener if the caller swapped the focus node.
-      if (oldWidget.observedFocusNode != widget.observedFocusNode) {
-        oldWidget.observedFocusNode!.removeListener(_onObservedFocusChange);
-        widget.observedFocusNode!.addListener(_onObservedFocusChange);
-        _isFocusedNotifier.value = widget.observedFocusNode!.hasFocus;
-      }
+      _configureObserveMode(initial: false);
       return;
     }
 
-    // Interactive mode.
-    if (oldWidget.canRequestFocus != widget.canRequestFocus) {
-      _internalFocusNode!.canRequestFocus = widget.canRequestFocus;
-    }
+    _configureInteractiveMode(
+      initial: false,
+      canRequestFocusChanged:
+          oldWidget.canRequestFocus != widget.canRequestFocus,
+    );
   }
 
   @override
   void dispose() {
-    if (widget._isObserveMode) {
-      widget.observedFocusNode!.removeListener(_onObservedFocusChange);
-      FocusManager.instance.removeHighlightModeListener(_onHighlightModeChange);
-    } else {
-      if (widget.focusNode == null) _internalFocusNode?.dispose();
-    }
+    _teardownObserveMode();
+    _teardownInteractiveFocusNode();
     if (_ownsFocusNotifier) _isFocusedNotifier.dispose();
     if (_ownsHoverNotifier) _isHoveredNotifier.dispose();
     super.dispose();
   }
 
-  /// Wraps [child] in the iOS 26-style focus ring [Stack] when [isFocused]
-  /// is true and [widget.shape] is non-null.
+  /// Wraps [child] in a stable [Stack] whose iOS 26-style focus ring is mounted
+  /// only when [isFocused] is true and [widget.shape] is non-null.
+  ///
+  /// Keeping the [Stack] mounted across focus transitions (rather than swapping
+  /// bare [child] with a [Stack]) preserves [child]'s [Element] and any active
+  /// gesture recognizers when focus highlight mode flips mid-tap — e.g., when
+  /// touching a clear button right after hardware keyboard input (#684).
+  /// [StackFit.passthrough] forwards tight and loose constraints identically to
+  /// returning [child] directly.
   ///
   /// Shared between interactive and observe mode to eliminate duplication.
   Widget _buildRing(bool isFocused, Widget child) {
-    if (!isFocused || widget.shape == null) return child;
+    if (widget.shape == null) return child;
     return Stack(
       clipBehavior: Clip.none,
+      fit: StackFit.passthrough,
       children: [
         child,
-        Positioned.fill(
-          child: IgnorePointer(
-            child: CustomPaint(
-              painter: GlassFocusRingPainter(
-                color: CupertinoColors.activeBlue.resolveFrom(context),
-                shape: widget.shape!,
+        if (isFocused)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: GlassFocusRingPainter(
+                  color: CupertinoColors.activeBlue.resolveFrom(context),
+                  shape: widget.shape!,
+                ),
               ),
             ),
           ),
-        ),
       ],
     );
   }
@@ -404,8 +582,14 @@ class _GlassFocusRegionState extends State<GlassFocusRegion> {
       // label and tap action stay on this node and are not merged into an
       // ancestor container (which would concatenate the label with unrelated
       // text, e.g. an app-bar title, and put the tap on a different node).
-      container: widget.isButton || widget.isSlider || hasSemanticLabel,
-      button: widget.isButton,
+      container: widget.isButton ||
+          widget.isSlider ||
+          widget.checked != null ||
+          widget.toggled != null ||
+          hasSemanticLabel,
+      button: widget.isButton && widget.checked == null,
+      checked: widget.checked,
+      inMutuallyExclusiveGroup: widget.checked != null ? true : null,
       slider: widget.isSlider,
       // Only set `selected` when this region tracks selection state.
       // Passing `selected: false` unconditionally emits `hasSelectedState`
@@ -417,6 +601,7 @@ class _GlassFocusRegionState extends State<GlassFocusRegion> {
           : (widget.isSelected ? true : null),
       toggled: widget.toggled,
       label: hasSemanticLabel ? widget.semanticLabel : null,
+      identifier: widget.semanticsIdentifier,
       value: widget.semanticValue,
       increasedValue: widget.semanticIncreasedValue,
       decreasedValue: widget.semanticDecreasedValue,
@@ -435,6 +620,12 @@ class _GlassFocusRegionState extends State<GlassFocusRegion> {
           focusNode: _internalFocusNode!,
           autofocus: widget.autofocus,
           actions: _actions,
+          shortcuts: !_adjustsWithArrows
+              ? null
+              : MediaQuery.maybeNavigationModeOf(context) ==
+                      NavigationMode.directional
+                  ? _directionalArrowShortcuts
+                  : _arrowShortcuts,
           mouseCursor: widget.enabled
               ? SystemMouseCursors.click
               : SystemMouseCursors.basic,
@@ -450,4 +641,11 @@ class _GlassFocusRegionState extends State<GlassFocusRegion> {
       ),
     );
   }
+}
+
+/// An arrow key pressed on an adjustable region.
+class _AdjustIntent extends Intent {
+  const _AdjustIntent(this.direction);
+
+  final AxisDirection direction;
 }

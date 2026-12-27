@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../../src/renderer/liquid_glass_renderer.dart';
 import '../overlays/glass_menu.dart';
 import '../overlays/glass_modal_sheet.dart';
 import 'glass_navigation_shell.dart';
@@ -48,17 +49,50 @@ enum GlassBarItemBackground {
   own,
 }
 
+/// Visual style of a pinned bar item.
+///
+/// Mirrors UIKit's `UIBarButtonItem.Style` (`.plain` / `.prominent`) and
+/// SwiftUI's `.buttonStyle(.glass)` / `.buttonStyle(.glassProminent)` (as
+/// applied by `ToolbarItem(placement: .confirmationAction)`).
+enum GlassBarItemStyle {
+  /// Standard adaptive glass bar item (the default).
+  plain,
+
+  /// Prominent accent-tinted glass bar item for primary and confirmation
+  /// actions (for example, `"Done"`, `"Save"`, or a confirmation checkmark).
+  ///
+  /// Automatically resolves `background` to [GlassBarItemBackground.separate]
+  /// when omitted so the item stands in its own capsule rather than merging
+  /// with plain neighbours. Floods the capsule with `tintColor` — or the
+  /// ambient `CupertinoTheme.of(context).primaryColor` (resolved for the active
+  /// brightness) when `tintColor` is null — using [GlassBodyMode.clear] at
+  /// translucent prominent opacity, styles text labels in `FontWeight.w600`,
+  /// and automatically flips the foreground icon or text to high-contrast white
+  /// or black based on luminance.
+  ///
+  /// When `enabled` is `false`, the accent fill reverts to neutral bar glass
+  /// with a dimmed foreground, matching native iOS 26/27 so an unavailable
+  /// primary action does not dominate the bar.
+  ///
+  /// Matches `GlassButton(style: GlassButtonStyle.prominent)` and native
+  /// iOS 26/27 `UIBarButtonItem.Style.prominent` by defaulting to the app's
+  /// accent colour when untinted and reverting to neutral glass when disabled.
+  prominent,
+}
+
 /// Whether an item moves into iPhone Duo's vertical bar strip.
 ///
 /// Mirrors SwiftUI's `ToolbarItem.axisBehavior(_:)`. Only read where a
 /// [GlassNavigationShell] has resolved a strip; see [GlassVerticalBar].
 enum GlassBarItemAxisBehavior {
-  /// The system decides, as natively: icons go vertical, and custom content
-  /// stays behind in a horizontal capsule at the top-trailing corner of the
-  /// content, beside the title.
+  /// The system decides, as natively: icons go vertical, and text and custom
+  /// content stay behind in a horizontal capsule at the top-trailing corner of
+  /// the content, beside the title.
   ///
-  /// [GlassBarItem.icon], [GlassBarItem.menu] and [GlassBarItem.sheet] go
-  /// vertical; [GlassBarItem.custom] stays horizontal.
+  /// [GlassBarItem.icon], icon-backed [GlassBarItem.menu], and
+  /// [GlassBarItem.sheet] go vertical; [GlassBarItem.text],
+  /// [GlassBarItem.custom], and custom-child [GlassBarItem.menu] (`child != null`)
+  /// stay horizontal.
   automatic,
 
   /// The item stays in the horizontal capsule even where its kind would go
@@ -67,10 +101,38 @@ enum GlassBarItemAxisBehavior {
 
   /// The item goes vertical even where its kind would stay horizontal.
   ///
-  /// For [GlassBarItem.custom] content that works squeezed to the strip's
-  /// 48pt width — an unread count, a small avatar. It is laid out at that
-  /// width and whatever height it asks for.
+  /// For [GlassBarItem.custom] or short [GlassBarItem.text] content that works
+  /// squeezed to the strip's 48pt width — an unread count, a small avatar, or
+  /// a brief label. It is laid out at that width and whatever height it asks
+  /// for.
   verticalPreferred,
+}
+
+/// Relative priority controlling which pinned navigation-bar items remain
+/// visible when horizontal space is constrained.
+///
+/// Mirrors UIKit's `UIBarButtonItem.VisibilityPriority` (`low`, `standard`,
+/// `high`) and SwiftUI's `ToolbarItemVisibilityPriority`. Items with lower
+/// priority collapse into the bar's trailing `•••` overflow menu before items
+/// with higher priority.
+///
+/// Within a single priority tier, items closest to the centre of the bar are
+/// evicted first from whichever cluster (leading or trailing) is currently
+/// wider, breaking ties in favour of the trailing cluster. The automatic back
+/// button is always preserved.
+enum GlassBarItemVisibilityPriority {
+  /// Collapsed first when horizontal bar space is constrained.
+  ///
+  /// Passive [GlassBarItem.custom] items (those without an `onTap` callback)
+  /// are omitted when they overflow at this priority because they cannot be
+  /// represented as menu actions.
+  low,
+
+  /// Default preservation priority for pinned bar items.
+  standard,
+
+  /// Preserved longest when horizontal bar space is constrained.
+  high,
 }
 
 /// A single item in a pinned navigation-bar cluster.
@@ -105,16 +167,63 @@ sealed class GlassBarItem {
   /// transition, so the item stays put while everything around it morphs.
   /// When [id] is null, items are matched positionally from the trailing
   /// edge — the same heuristic UIKit documents as its default.
+  ///
+  /// Set `style` to [GlassBarItemStyle.prominent] for a confirmation or
+  /// primary icon button (for example, a checkmark); its `background`
+  /// automatically defaults to [GlassBarItemBackground.separate].
   const factory GlassBarItem.icon({
     required Widget icon,
     required VoidCallback onTap,
     Object? id,
     String? label,
     bool enabled,
-    GlassBarItemBackground background,
+    GlassBarItemBackground? background,
+    GlassBarItemStyle style,
     Color? tintColor,
     GlassBarItemAxisBehavior axisBehavior,
+    GlassBarItemVisibilityPriority visibilityPriority,
   }) = GlassBarIconItem;
+
+  /// A text button inside the pinned cluster, mirroring
+  /// `UIBarButtonItem(title:style:target:action:)` and SwiftUI toolbar text
+  /// buttons (`Button("Done") { ... }`).
+  ///
+  /// Renders single-line Cupertino navigation-bar typography (`17pt`,
+  /// `CupertinoColors.label` for [GlassBarItemStyle.plain], or
+  /// `FontWeight.w600` with luminance-adapted white/black contrast for
+  /// [GlassBarItemStyle.prominent]) inside a pill-shaped glass capsule padded
+  /// by `GlassNavPinnedMetrics.textHorizontalPadding` and at least as wide as
+  /// the capsule's height so short labels never narrow below a circle.
+  ///
+  /// Set `style` to [GlassBarItemStyle.prominent] for confirmation actions
+  /// such as `"Done"` or `"Save"` — `background` automatically resolves to
+  /// [GlassBarItemBackground.separate] and the capsule floods with `tintColor`
+  /// (or `CupertinoTheme.of(context).primaryColor` when omitted).
+  ///
+  /// In iPhone Duo's vertical bar strip ([GlassVerticalBar]), text items stay
+  /// in the horizontal title row by default
+  /// ([GlassBarItemAxisBehavior.automatic]), matching native iOS 27.1. Set
+  /// `axisBehavior` to [GlassBarItemAxisBehavior.verticalPreferred] to place a
+  /// short label in the 48pt vertical strip; if it overflows into the strip's
+  /// `•••` menu, `label` (falling back to `title`) supplies the menu entry
+  /// title.
+  ///
+  /// Leave `label` null when screen readers should announce `title` directly;
+  /// supply `label` to replace `title` with a more descriptive accessible name
+  /// (for example, `title: 'Edit'`, `label: 'Edit contacts'`).
+  const factory GlassBarItem.text({
+    required String title,
+    required VoidCallback onTap,
+    Object? id,
+    String? label,
+    bool enabled,
+    GlassBarItemBackground? background,
+    GlassBarItemStyle style,
+    Color? tintColor,
+    TextStyle? textStyle,
+    GlassBarItemAxisBehavior axisBehavior,
+    GlassBarItemVisibilityPriority visibilityPriority,
+  }) = GlassBarTextItem;
 
   /// An arbitrary widget inside the pinned cluster.
   ///
@@ -128,40 +237,97 @@ sealed class GlassBarItem {
   ///
   /// [onTap] is optional here, unlike on [GlassBarItem.icon]: a custom view is
   /// as often a status readout as it is a button, and one that handles its own
-  /// gestures wants the cluster to stay out of the way.
+  /// gestures wants the cluster to stay out of the way. When [onTap] is
+  /// omitted (or `null`), the slot is passive — it adds no outer button
+  /// semantics, focus stop, or tap recognizer around [child], and is excluded
+  /// from the vertical strip's overflow menu. Leave [label] `null` when
+  /// [child] provides its own accessible semantics (such as a button or
+  /// tooltip); supply [label] to name a passive readout as a single semantic
+  /// node (replacing [child]'s own text semantics).
   const factory GlassBarItem.custom({
     required Widget child,
-    VoidCallback onTap,
+    VoidCallback? onTap,
     Object? id,
     String? label,
     bool enabled,
-    GlassBarItemBackground background,
+    GlassBarItemBackground? background,
+    GlassBarItemStyle style,
     Color? tintColor,
     GlassBarItemAxisBehavior axisBehavior,
+    GlassBarItemVisibilityPriority visibilityPriority,
   }) = GlassBarCustomItem;
 
-  /// An icon that opens a [GlassMenu] pull-down, mirroring
-  /// `UIBarButtonItem.menu` — the standard iOS 26 overflow button.
+  /// A trigger that opens a [GlassMenu] pull-down, mirroring
+  /// `UIBarButtonItem.menu` and SwiftUI's `Menu { ... } label: { ... }` inside
+  /// a toolbar.
   ///
-  /// The whole capsule morphs into the menu rather than just the icon's slot,
+  /// Supply **either** [icon] (for a standard square icon slot, such as an
+  /// ellipsis) **or** [child] (for a custom trigger widget — such as a `Row`
+  /// with an icon, active model/project label, and chevron). Exactly one of
+  /// [icon] or [child] must be provided.
+  ///
+  /// When [child] is used, the trigger is measured at its intrinsic width
+  /// during layout and constrained to the cluster's height (matching
+  /// [GlassBarItem.custom] — give [child] its own horizontal padding if it
+  /// needs breathing room inside a glass capsule), stays in the horizontal
+  /// title row by default under [GlassBarItemAxisBehavior.automatic], and
+  /// collapses its [menuItems] into the trailing `•••` overflow menu when
+  /// horizontal bar space is constrained.
+  ///
+  /// ```dart
+  /// GlassBarItem.menu(
+  ///   id: 'model_selector',
+  ///   child: Padding(
+  ///     padding: const EdgeInsets.symmetric(horizontal: 12),
+  ///     child: Row(
+  ///       mainAxisSize: MainAxisSize.min,
+  ///       children: [
+  ///         const Icon(CupertinoIcons.sparkles, size: 16),
+  ///         const SizedBox(width: 6),
+  ///         Text(selectedModel),
+  ///         const SizedBox(width: 4),
+  ///         const Icon(CupertinoIcons.chevron_down, size: 14),
+  ///       ],
+  ///     ),
+  ///   ),
+  ///   menuItems: [
+  ///     GlassMenuItem(title: 'Gemini 3', onTap: () => _select('Gemini 3')),
+  ///     GlassMenuItem(title: 'Gemini 3 Pro', onTap: () => _select('Gemini 3 Pro')),
+  ///   ],
+  /// )
+  /// ```
+  ///
+  /// The whole capsule morphs into the menu rather than just the item's slot,
   /// matching iOS 26's `GlassEffectContainer` behaviour and
   /// [GlassButtonGroupItem.menu]. Only the first menu item in a cluster opens
-  /// a menu; a second is treated as a plain icon.
+  /// a menu; a second is treated as a plain item.
   ///
   /// [menuItems] takes [GlassMenuItem] and [GlassMenuDivider] widgets — the
   /// same contract as [GlassMenu.items]. An open menu is dismissed if
   /// navigation starts underneath it.
+  ///
+  /// [menuSettings] is the glass of the menu panel. When null, the menu takes
+  /// the glass of the capsule it morphs out of.
+  ///
+  /// Leave [label] `null` when [child] contains descriptive text that screen
+  /// readers should announce directly; supply [label] to name an [icon]
+  /// trigger or override a complex [child]'s accessible name.
   const factory GlassBarItem.menu({
-    required Widget icon,
+    Widget? icon,
+    Widget? child,
     required List<Widget> menuItems,
     GlassMenuAlignment? menuAlignment,
     double menuWidth,
     double? menuHeight,
+    LiquidGlassSettings? menuSettings,
     Object? id,
     String? label,
-    GlassBarItemBackground background,
+    GlassBarItemBackground? background,
+    GlassBarItemStyle style,
     Color? tintColor,
     GlassBarItemAxisBehavior axisBehavior,
+    bool useRootOverlay,
+    GlassBarItemVisibilityPriority visibilityPriority,
   }) = GlassBarMenuItem;
 
   /// An icon whose tap presents a `GlassModalSheet` that morphs out of the
@@ -196,9 +362,11 @@ sealed class GlassBarItem {
     Object? id,
     String? label,
     bool enabled,
-    GlassBarItemBackground background,
+    GlassBarItemBackground? background,
+    GlassBarItemStyle style,
     Color? tintColor,
     GlassBarItemAxisBehavior axisBehavior,
+    GlassBarItemVisibilityPriority visibilityPriority,
   }) = GlassBarSheetItem;
 
   /// Splits the shared glass background, mirroring SwiftUI's
@@ -213,8 +381,9 @@ sealed class GlassBarItem {
 
 /// An item that renders content and can be tapped.
 ///
-/// The shared supertype of [GlassBarIconItem] and [GlassBarCustomItem], so the
-/// cluster can match, measure and lay out both kinds uniformly.
+/// The shared supertype of [GlassBarIconItem], [GlassBarTextItem],
+/// [GlassBarCustomItem], [GlassBarMenuItem], and [GlassBarSheetItem], so the
+/// cluster can match, measure and lay out all kinds uniformly.
 sealed class GlassBarActionItem extends GlassBarItem {
   /// Const base constructor.
   const GlassBarActionItem({
@@ -222,10 +391,23 @@ sealed class GlassBarActionItem extends GlassBarItem {
     this.id,
     this.label,
     this.enabled = true,
-    this.background = GlassBarItemBackground.shared,
+    GlassBarItemBackground? background,
+    this.style = GlassBarItemStyle.plain,
     this.tintColor,
     this.axisBehavior = GlassBarItemAxisBehavior.automatic,
-  });
+    this.visibilityPriority = GlassBarItemVisibilityPriority.standard,
+  })  : assert(
+          style != GlassBarItemStyle.prominent ||
+              background != GlassBarItemBackground.shared,
+          'GlassBarItemStyle.prominent items render in their own tinted glass '
+          'capsule and cannot use GlassBarItemBackground.shared. Omit '
+          '`background` (which defaults to GlassBarItemBackground.separate for '
+          'prominent items) or pass GlassBarItemBackground.separate.',
+        ),
+        background = background ??
+            (style == GlassBarItemStyle.prominent
+                ? GlassBarItemBackground.separate
+                : GlassBarItemBackground.shared);
 
   /// The tap handler for items that do not want one, mirroring
   /// `GlassButtonGroupItem.menu`.
@@ -233,11 +415,11 @@ sealed class GlassBarActionItem extends GlassBarItem {
 
   /// Called when the item is tapped.
   ///
-  /// Never null: an icon in a navigation bar that does nothing is a bug, so
-  /// [GlassBarItem.icon] requires one. Passive [GlassBarItem.custom] content
-  /// gets an internal no-op instead, keeping every reader of it callable.
-  /// [GlassBarItem.menu] does the same — its tap opens the menu, which the
-  /// cluster drives directly.
+  /// Never null: an icon or text button in a navigation bar that does nothing
+  /// is a bug, so [GlassBarItem.icon] and [GlassBarItem.text] require one.
+  /// Passive [GlassBarItem.custom] content gets an internal no-op instead,
+  /// keeping every reader of it callable. [GlassBarItem.menu] does the same —
+  /// its tap opens the menu, which the cluster drives directly.
   final VoidCallback onTap;
 
   /// Identity used to match this item against items on other routes.
@@ -246,6 +428,12 @@ sealed class GlassBarActionItem extends GlassBarItem {
   final Object? id;
 
   /// Optional semantic label.
+  ///
+  /// On passive [GlassBarItem.custom] items, a non-empty [label] names the
+  /// slot as a single semantic node (replacing the child's own text
+  /// semantics); leave it `null` when the child provides its own semantics.
+  /// On [GlassBarItem.text] items, a non-empty [label] replaces the visible
+  /// `title` for assistive technologies; leave it `null` to read `title`.
   final String? label;
 
   /// Whether the item responds to taps. Disabled items render dimmed.
@@ -253,16 +441,31 @@ sealed class GlassBarActionItem extends GlassBarItem {
 
   /// How this item's glass background is drawn.
   ///
-  /// Defaults to [GlassBarItemBackground.shared], so items form one capsule.
+  /// Defaults to [GlassBarItemBackground.shared] for [GlassBarItemStyle.plain]
+  /// items (so neighbours form one capsule) and
+  /// [GlassBarItemBackground.separate] for [GlassBarItemStyle.prominent] items
+  /// (so a prominent action stands in its own tinted capsule).
   final GlassBarItemBackground background;
 
-  /// Tints the entire glass capsule with this colour, matching iOS 26's
-  /// `.tint()` modifier on a prominent bar button.
+  /// Visual prominence of this item.
   ///
-  /// When non-null, the host widget fills the glass body with this colour
-  /// (using [GlassBodyMode.clear] for accurate on-screen hex fidelity) and
-  /// automatically adjusts the foreground icon/label to high-contrast white
-  /// or black based on the colour's luminance.
+  /// Defaults to [GlassBarItemStyle.plain]. Set to
+  /// [GlassBarItemStyle.prominent] for primary or confirmation actions
+  /// (`UIBarButtonItem.Style.prominent` / `.buttonStyle(.glassProminent)`).
+  final GlassBarItemStyle style;
+
+  /// Tints the entire glass capsule with this colour, matching iOS 26's
+  /// `.tint()` modifier on a bar button.
+  ///
+  /// Supports `CupertinoDynamicColor`, resolved against the active
+  /// `BuildContext`. When non-null on an enabled glass item, the capsule body
+  /// floods with this colour via [GlassBodyMode.clear] and automatically flips
+  /// the foreground icon and text to high-contrast white or black based on the
+  /// colour's luminance.
+  ///
+  /// For [GlassBarItemStyle.prominent] items, [tintColor] overrides the
+  /// default `CupertinoTheme.of(context).primaryColor` fill (and [background]
+  /// already defaults to [GlassBarItemBackground.separate]).
   ///
   /// **Only effective for [GlassBarItemBackground.separate] items.** A shared
   /// capsule is a single glass mesh — tinting one slot while leaving others
@@ -276,15 +479,41 @@ sealed class GlassBarActionItem extends GlassBarItem {
   /// [GlassNavigationShell] has resolved a strip.
   final GlassBarItemAxisBehavior axisBehavior;
 
+  /// Relative priority used when a horizontal pinned navigation bar runs out
+  /// of width and collapses items into its trailing `•••` overflow menu.
+  ///
+  /// Defaults to [GlassBarItemVisibilityPriority.standard]. Lower-priority
+  /// items overflow before higher-priority items. Passive [GlassBarItem.custom]
+  /// items (no `onTap` callback) are only dropped when set to
+  /// [GlassBarItemVisibilityPriority.low]; at [GlassBarItemVisibilityPriority.standard]
+  /// or [GlassBarItemVisibilityPriority.high] they remain in place.
+  final GlassBarItemVisibilityPriority visibilityPriority;
+
   /// Whether this item goes into the vertical strip where there is one.
   ///
-  /// Resolves [GlassBarItemAxisBehavior.automatic] by kind: everything but
-  /// custom content does.
+  /// Resolves [GlassBarItemAxisBehavior.automatic] by kind: icons, icon-backed
+  /// menus, and sheets go vertical; text, custom content, and custom-child
+  /// menus stay in the horizontal row.
   bool get goesVertical => switch (axisBehavior) {
         GlassBarItemAxisBehavior.verticalPreferred => true,
         GlassBarItemAxisBehavior.horizontalOnly => false,
-        GlassBarItemAxisBehavior.automatic => this is! GlassBarCustomItem,
+        GlassBarItemAxisBehavior.automatic => switch (this) {
+            GlassBarCustomItem() ||
+            GlassBarTextItem() ||
+            GlassBarMenuItem(child: != null) =>
+              false,
+            _ => true,
+          },
       };
+
+  /// Whether this item has an active tap action of its own.
+  ///
+  /// True for [GlassBarItem.icon], [GlassBarItem.text], [GlassBarItem.menu],
+  /// and [GlassBarItem.sheet], as well as [GlassBarItem.custom] when an
+  /// [onTap] callback was supplied. False for a passive [GlassBarItem.custom],
+  /// which lets its child handle its own gestures and semantics without the
+  /// cluster wrapping it in a button.
+  bool get hasTap => this is! GlassBarCustomItem || !identical(onTap, _noOp);
 
   /// The widget rendered inside the cluster.
   Widget get content;
@@ -302,8 +531,10 @@ final class GlassBarIconItem extends GlassBarActionItem {
     super.label,
     super.enabled,
     super.background,
+    super.style,
     super.tintColor,
     super.axisBehavior,
+    super.visibilityPriority,
   });
 
   /// The icon widget, typically an [Icon].
@@ -315,6 +546,45 @@ final class GlassBarIconItem extends GlassBarActionItem {
   Widget get content => icon;
 }
 
+/// A text item in a pinned navigation-bar cluster.
+///
+/// Created via [GlassBarItem.text].
+final class GlassBarTextItem extends GlassBarActionItem {
+  /// Creates a text item. Prefer [GlassBarItem.text].
+  const GlassBarTextItem({
+    required this.title,
+    required super.onTap,
+    super.id,
+    super.label,
+    super.enabled,
+    super.background,
+    super.style,
+    super.tintColor,
+    this.textStyle,
+    super.axisBehavior,
+    super.visibilityPriority,
+  });
+
+  /// The visible label displayed inside the bar capsule.
+  final String title;
+
+  /// Optional style merged onto the bar's default typography.
+  ///
+  /// When null, inherits `17pt` (`-0.41` letter spacing, active theme font
+  /// family) with `FontWeight.w400` for [GlassBarItemStyle.plain] and
+  /// `FontWeight.w600` for [GlassBarItemStyle.prominent].
+  final TextStyle? textStyle;
+
+  @override
+  Widget get content => Text(
+        title,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+        style: textStyle,
+      );
+}
+
 /// A custom-content item in a pinned navigation-bar cluster.
 ///
 /// Created via [GlassBarItem.custom].
@@ -322,14 +592,16 @@ final class GlassBarCustomItem extends GlassBarActionItem {
   /// Creates a custom item. Prefer [GlassBarItem.custom].
   const GlassBarCustomItem({
     required this.child,
-    super.onTap = GlassBarActionItem._noOp,
+    VoidCallback? onTap,
     super.id,
     super.label,
     super.enabled,
     super.background,
+    super.style,
     super.tintColor,
     super.axisBehavior,
-  });
+    super.visibilityPriority,
+  }) : super(onTap: onTap ?? GlassBarActionItem._noOp);
 
   /// The widget rendered inside the cluster, measured at its intrinsic width.
   final Widget child;
@@ -343,23 +615,45 @@ final class GlassBarCustomItem extends GlassBarActionItem {
 /// Created via [GlassBarItem.menu].
 final class GlassBarMenuItem extends GlassBarActionItem {
   /// Creates a menu item. Prefer [GlassBarItem.menu].
+  ///
+  /// Exactly one of [icon] or [child] must be provided.
   const GlassBarMenuItem({
-    required this.icon,
+    this.icon,
+    this.child,
     required this.menuItems,
     this.menuAlignment,
-    this.menuWidth = 200,
+    this.menuWidth = 250,
     this.menuHeight,
+    this.menuSettings,
     super.id,
     super.label,
     super.background,
+    super.style,
     super.tintColor,
     super.axisBehavior,
-  }) : super(onTap: GlassBarActionItem._noOp);
+    this.useRootOverlay = false,
+    super.visibilityPriority,
+  })  : assert(
+          (icon != null) != (child != null),
+          'GlassBarItem.menu requires exactly one of `icon` or `child`.',
+        ),
+        super(onTap: GlassBarActionItem._noOp);
 
-  /// The icon widget, typically an [Icon]. Conventionally an ellipsis.
+  /// The icon widget for an icon-backed menu trigger, typically an [Icon]
+  /// (conventionally an ellipsis).
   ///
-  /// Size and colour are applied by the enclosing cluster.
-  final Widget icon;
+  /// Size and colour are applied by the enclosing cluster inside a fixed
+  /// square icon slot. Mutually exclusive with [child].
+  final Widget? icon;
+
+  /// An arbitrary trigger widget measured at its intrinsic width, such as a
+  /// `Row` combining an icon, label, and chevron.
+  ///
+  /// Constrained to the cluster's cross-axis extent (matching
+  /// [GlassBarCustomItem.child]); supply horizontal padding inside [child] if
+  /// it needs breathing room inside a glass capsule. Mutually exclusive with
+  /// [icon].
+  final Widget? child;
 
   /// The menu's contents: [GlassMenuItem] and [GlassMenuDivider] widgets.
   final List<Widget> menuItems;
@@ -375,8 +669,17 @@ final class GlassBarMenuItem extends GlassBarActionItem {
   /// Optional fixed height for the menu panel, in logical pixels.
   final double? menuHeight;
 
+  /// Glass settings of the menu panel.
+  ///
+  /// Defaults to the glass of the capsule the menu morphs out of.
+  final LiquidGlassSettings? menuSettings;
+
+  /// Whether to render the menu in the root [Overlay] instead of the nearest
+  /// enclosing [Overlay]. Forwarded to [GlassMenu.useRootOverlay].
+  final bool useRootOverlay;
+
   @override
-  Widget get content => icon;
+  Widget get content => child ?? icon!;
 }
 
 /// A sheet-presenting item in a pinned navigation-bar cluster.
@@ -391,8 +694,10 @@ final class GlassBarSheetItem extends GlassBarActionItem {
     super.label,
     super.enabled,
     super.background,
+    super.style,
     super.tintColor,
     super.axisBehavior,
+    super.visibilityPriority,
   }) : super(onTap: GlassBarActionItem._noOp);
 
   /// The icon widget, typically an [Icon].

@@ -72,6 +72,15 @@ void _sourceSwitchDialogTests(bool glassEnabled) {
       const ValueKey('home-source-switch-liquid-glass-surface'),
     );
     expect(surface, glassEnabled ? findsOneWidget : findsNothing);
+    final fullScreenFilters = find
+        .byType(BackdropFilter)
+        .evaluate()
+        .where(
+          (element) =>
+              tester.getSize(find.byWidget(element.widget)) ==
+              tester.getSize(find.byType(Scaffold)),
+        );
+    expect(fullScreenFilters, glassEnabled ? isEmpty : isNotEmpty);
     final listSize = tester.getSize(find.byType(ListView));
     await tester.runAsync(() => HazukiLiquidGlass.setEnabled(!glassEnabled));
     await tester.pumpAndSettle();

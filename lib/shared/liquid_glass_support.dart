@@ -43,94 +43,36 @@ abstract final class HazukiLiquidGlass {
       ? GlassQuality.premium
       : GlassQuality.standard;
 
-  static bool _usesPremiumRenderer(BuildContext context, GlassQuality quality) {
-    final ceiling = GlassAdaptiveScopeData.maybeOf(context)?.effectiveQuality;
-    return quality == GlassQuality.premium &&
-        navigationQuality == GlassQuality.premium &&
-        (ceiling == null || ceiling == GlassQuality.premium);
-  }
+  static LiquidGlassSettings navigationSettings(BuildContext context) =>
+      LiquidGlassSettings.ios27(context);
 
-  /// A broad circular-arc lens, following the compose-miuix navigation material.
-  /// The premium engine expresses bevel width in 3x baseline pixels: 72 gives
-  /// a 24 logical-pixel transition at every device pixel ratio.
-  static LiquidGlassSettings surfaceSettings(
-    BuildContext context, {
-    double visibility = 1,
-    GlassQuality quality = GlassQuality.standard,
-  }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final premium = _usesPremiumRenderer(context, quality);
-    // Windows draws the same lens profile with an ordinary fragment shader
-    // and a shared content texture, without requiring shader image filters.
-    final circularLens = premium || Platform.isWindows;
-    return LiquidGlassSettings(
-      visibility: visibility,
-      thickness: circularLens ? 72 : 10,
-      blur: 2,
-      refractiveIndex: 1.18,
-      lensModel: circularLens
-          ? GlassLensModel.circularArc
-          : GlassLensModel.spherical,
-      refractionAmount: circularLens ? 24 : 0,
-      chromaticAberration: 0,
-      lightAngle: 2.356194490192345,
-      lightIntensity: circularLens ? 0.65 : 0.9,
-      fresnelStrength: 1.2,
-      // Pair the bright lip with a subtle shaded bevel so the edge has depth.
-      // Circular lenses share the inset rim treatment on Windows and Impeller.
-      edgeAbsorption: isDark ? 0.14 : 0.12,
-      rimShade: circularLens ? (isDark ? 0.45 : 0.65) : 0,
-      rimShadeEnds: isDark ? 0 : 0.2,
-      rimLight: circularLens ? (isDark ? 1.05 : 0.85) : 0,
-      ambientStrength: 0,
-      saturation: 1.15,
-      glassColor: isDark ? const Color(0x20141820) : const Color(0x14FFFFFF),
-      bodyMode: GlassBodyMode.clear,
-      glowIntensity: 0,
-      shadowElevation: 0.35,
-    );
-  }
-
-  /// The bar owns the moving lens; do not add another glass control inside it.
-  static const indicatorSettings = LiquidGlassSettings(
-    thickness: 30,
-    blur: 0,
-    refractiveIndex: 1.15,
-    lensModel: GlassLensModel.circularArcWithDepth,
-    refractionAmount: 14,
-    chromaticAberration: 0.3,
-    lightIntensity: 0.75,
-    fresnelStrength: 1,
-    edgeAbsorption: 0.05,
-    rimShade: 0.35,
-    rimLight: 0.75,
-    ambientStrength: 0,
-    saturation: 1,
-    bodyMode: GlassBodyMode.clear,
-    glowIntensity: 0,
-    shadowElevation: 0,
-  );
-
-  /// Keep the theme tint light so artwork remains visible through the lens.
-  static LiquidGlassSettings navigationSettings(BuildContext context) {
-    return surfaceSettings(context, quality: navigationQuality).copyWith(
-      glassColor: Theme.of(
+  // Keep tall controls on the navigation material instead of the darker,
+  // fully frosted card profile. Smaller shapes still adapt to their own size.
+  static LiquidGlassSettings controlSettings(BuildContext context) =>
+      navigationSettings(
         context,
-      ).colorScheme.surfaceContainer.withValues(alpha: 0.16),
-    );
-  }
+      ).copyWith(maxOpticalSize: navigationControlHeight);
 
-  /// Reader navigation shares the home bar's theme tint and lens renderer.
-  static LiquidGlassSettings readerSettings(BuildContext context) {
-    return navigationSettings(context).copyWith(shadowElevation: 0);
-  }
+  // The morph draws its own outline and shadow at the visible size. A shader
+  // rim would shrink with the dialog texture and snap back on the 22px pill.
+  static LiquidGlassSettings sourceSwitchSettings(BuildContext context) =>
+      controlSettings(context).copyWith(
+        blur: 0,
+        frost: 0,
+        rimShade: 0,
+        rimLight: 0.22,
+        edgeAbsorption: 0,
+        shadow: const [],
+      );
 
-  /// Popovers share the navigation lens and tint without a second shadow.
   static LiquidGlassSettings popoverSettings(
     BuildContext context, {
     double visibility = 1,
   }) {
-    return readerSettings(context).copyWith(visibility: visibility);
+    // Soften only the backdrop inside the card, without a full-screen filter.
+    return sourceSwitchSettings(
+      context,
+    ).copyWith(blur: 1.5, visibility: visibility);
   }
 
   static Future<void> initialize({bool enabled = true}) async {

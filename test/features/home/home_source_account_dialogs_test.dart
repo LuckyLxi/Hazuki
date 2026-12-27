@@ -95,9 +95,9 @@ void main() {
       expect(container.quality, HazukiLiquidGlass.navigationQuality);
       expect(
         container.settings,
-        HazukiLiquidGlass.readerSettings(
+        HazukiLiquidGlass.sourceSwitchSettings(
           tester.element(card),
-        ).copyWith(visibility: progress),
+        ).copyWith(blur: 1.5, visibility: progress),
       );
       expect(container.settings!.visibility, closeTo(progress, 0.00001));
       final glass = tester.widget<LightweightLiquidGlass>(

@@ -7,9 +7,13 @@ import 'package:flutter/cupertino.dart';
 import '../../src/renderer/liquid_glass_renderer.dart';
 
 import '../../constants/glass_defaults.dart';
+import '../../src/widgets/shared/lens_inner_shadow_painter.dart';
 import '../../theme/glass_theme.dart';
 import '../../types/glass_quality.dart';
+import '../../types/glass_style.dart';
 import '../../utils/draggable_indicator_physics.dart';
+import '../../utils/indicator_jelly.dart';
+import '../../utils/indicator_lens.dart';
 import 'glass_effect.dart';
 
 /// A shared component that renders the interactive "Jelly" indicator
@@ -140,6 +144,29 @@ class AnimatedGlassIndicator extends StatelessWidget {
   /// ([paintBackground] == true); reads through a translucent [indicatorColor].
   final double innerBlur;
 
+  /// Native iOS-style jelly deformation (see [IndicatorJellyPhysics]).
+  ///
+  /// When non-null it replaces the velocity-based squash, and the resting
+  /// pill is deformed too so the landing squish and settle stay visible after
+  /// the glass fades out.
+  final IndicatorJelly? jelly;
+
+  /// Whether the lifted lens' horizontal [expansion] is capped by the room
+  /// left to the ends of the track (plus [padding]), so the lens can reach
+  /// the bar's edge but never grow past it. Used with the native [jelly].
+  final bool clampExpansionToTrack;
+
+  /// Native lens optics. When enabled, the glass bends its backdrop with the
+  /// native backdrop warp instead of its own refraction (see
+  /// [IndicatorLensOptics]); the selected content is warped separately by the
+  /// host. Premium quality only.
+  final IndicatorLensOptics? lensOptics;
+
+  /// Whether to paint the lens' inner shadow. Defaults to [paintGlass]. A host
+  /// that draws content over the glass paints the shadow in a pass of its own
+  /// on top, as the native lens does.
+  final bool? paintInnerShadow;
+
   /// Creates a new [AnimatedGlassIndicator].
   const AnimatedGlassIndicator({
     super.key,
@@ -163,53 +190,39 @@ class AnimatedGlassIndicator extends StatelessWidget {
     this.pinchStrength = 1.0,
     this.innerBlur = 0.0,
     this.direction = Axis.horizontal,
+    this.jelly,
+    this.clampExpansionToTrack = false,
+    this.lensOptics,
+    this.paintInnerShadow,
   });
 
-  /// The iOS 26-calibrated default glass settings for all indicator pills.
+  /// The iOS 27-calibrated default glass settings for all indicator pills.
   ///
-  /// Used as the merge base when the caller provides [settings]. Fields the
-  /// caller leaves at [LiquidGlassSettings()] defaults are filled in from
-  /// here unless the caller explicitly overrides them.
+  /// Alias for [LiquidGlassSettings.ios27Indicator]. Used as the merge base
+  /// when the caller provides [settings] and no [GlassStyle.classic] theme is
+  /// active. Fields the caller leaves at [LiquidGlassSettings()] defaults are
+  /// filled in from here unless the caller explicitly overrides them.
   ///
   /// Note: `blur` is always zero for indicator pills (see [settings]). This
   /// constant reflects that: `blur: 0` is non-negotiable for a refractive lens.
   ///
   /// Pass this as a starting point when you need partial overrides while
-  /// keeping iOS 26 parity:
+  /// keeping iOS 27 parity:
   /// ```dart
   /// indicatorSettings: AnimatedGlassIndicator.baseIndicatorSettings
   ///     .copyWith(refractiveIndex: 1.25)
   /// ```
-  static const baseIndicatorSettings = LiquidGlassSettings(
-    glassColor: Color.from(
-      alpha: 0.0,
-      red: 1,
-      green: 1,
-      blue: 1,
-    ),
-    // Calibrated against iOS 26 reference: a shallower curve (22) with a
-    // slightly lower refractive index (1.08) produces a subtle lens warp
-    // on the icons without the balloon-bubble edge of the default (30 / 1.15).
-    thickness: 20,
-    refractiveIndex: 1.10,
-    lightIntensity: GlassDefaults.lightIntensity,
-    // Chromatic aberration is zeroed to eliminate rainbow fringing on the pill
-    // rim. The full icon-refraction lens effect from the glass surface normals
-    // is preserved — only the colour dispersion artefact is removed.
-    chromaticAberration: 0.0,
-    lightAngle: GlassDefaults.lightAngle,
-    blur: 0,
-  );
+  static const baseIndicatorSettings = LiquidGlassSettings.ios27Indicator;
 
   // Sentinel representing the LiquidGlassSettings() constructor defaults, used
   // by _mergeWithBase to detect which fields the caller explicitly changed.
   static const _settingsDefaults = LiquidGlassSettings();
 
-  /// Merges [override] on top of [baseIndicatorSettings].
+  /// Merges [override] on top of [base] (defaults to [baseIndicatorSettings]).
   ///
   /// Only fields that differ from [LiquidGlassSettings()] defaults are
   /// treated as intentional overrides. Fields the caller left at the
-  /// constructor default are filled from [baseIndicatorSettings] instead.
+  /// constructor default are filled from [base] instead.
   ///
   /// Edge-case: if a caller explicitly wants a field value that happens to
   /// equal the [LiquidGlassSettings()] default (e.g. `chromaticAberration:
@@ -222,8 +235,11 @@ class AnimatedGlassIndicator extends StatelessWidget {
   /// rim, specular highlights, and lens-refraction effect. Callers who
   /// accidentally pass a surface-settings object (e.g. `indicatorSettings:
   /// myGlass`) get correct visual output rather than an opaque blur blob.
-  static LiquidGlassSettings _mergeWithBase(LiquidGlassSettings override) {
-    return baseIndicatorSettings.copyWith(
+  static LiquidGlassSettings _mergeWithBase(
+    LiquidGlassSettings override, [
+    LiquidGlassSettings base = baseIndicatorSettings,
+  ]) {
+    return base.copyWith(
       glassColor: override.glassColor != _settingsDefaults.glassColor
           ? override.glassColor
           : null,
@@ -283,6 +299,18 @@ class AnimatedGlassIndicator extends StatelessWidget {
           override.edgeAbsorption != _settingsDefaults.edgeAbsorption
               ? override.edgeAbsorption
               : null,
+      rimShade: override.rimShade != _settingsDefaults.rimShade
+          ? override.rimShade
+          : null,
+      rimShadeEnds: override.rimShadeEnds != _settingsDefaults.rimShadeEnds
+          ? override.rimShadeEnds
+          : null,
+      rimLight: override.rimLight != _settingsDefaults.rimLight
+          ? override.rimLight
+          : null,
+      bodyShade: override.bodyShade != _settingsDefaults.bodyShade
+          ? override.bodyShade
+          : null,
       fresnelStrength:
           override.fresnelStrength != _settingsDefaults.fresnelStrength
               ? override.fresnelStrength
@@ -378,29 +406,98 @@ class AnimatedGlassIndicator extends StatelessWidget {
     // can pass a smaller borderRadius explicitly.
     final shape = LiquidRoundedRectangle(borderRadius: borderRadius);
 
+    // Resolve indicator lens settings cascade:
+    // 1. Style preset (classicIndicator vs ios26Indicator vs ios27Indicator)
+    // 2. Ambient GlassThemeVariant.indicatorSettings partial override
+    // 3. Explicit widget [settings] partial override
+    final theme = GlassTheme.maybeOf(context)?.data;
+    final style = theme?.style ?? GlassStyle.ios27;
+    final eraBase = switch (style) {
+      GlassStyle.classic => LiquidGlassSettings.classicIndicator,
+      GlassStyle.ios26 => LiquidGlassSettings.ios26Indicator,
+      GlassStyle.ios27 => baseIndicatorSettings,
+    };
+    final themedBase =
+        theme?.indicatorSettingsFor(context)?.applyTo(eraBase) ?? eraBase;
+    final LiquidGlassSettings base;
+    if (settings == null) {
+      base = themedBase;
+    } else {
+      final s = settings!;
+      final presetBase = (s.blur == 0.0 && s.rimShadeEnds == 0.0)
+          ? (s.lensModel == GlassLensModel.spherical
+              ? LiquidGlassSettings.classicIndicator
+              : LiquidGlassSettings.ios26Indicator)
+          : (s.blur == 0.0 &&
+                  s.rimShadeEnds == 0.56 &&
+                  s.lensModel == GlassLensModel.paraxial)
+              ? LiquidGlassSettings.ios27Indicator
+              : themedBase;
+      base = _mergeWithBase(s, presetBase);
+    }
+    // The paraxial lens is the defining optic of the iOS 27 lens
+    // (`_UILiquidLensView`); the classic iOS 26 indicator is spherical. The
+    // resting pill and top inner shadow follow whichever lens the fully
+    // resolved settings describe, so style presets, theme overrides and
+    // per-widget overrides all agree.
+    final useIos27PillMaterials = base.lensModel == GlassLensModel.paraxial;
+
     // 1. Background Indicator (Resting state)
     // Fade out as the drag spring thickness increases toward 0.15.
+    // When using the default tab selection color with iOS 27 indicator optics
+    // (rimShade > 0), render the iOS 27 _UITabSelectionView color-matrix
+    // equivalent (2-pass colorBurn + srcOver) directly into the bar's canvas
+    // without an offscreen Opacity layer.
     final backgroundOpacity = (1.0 - (thickness / 0.15)).clamp(0.0, 1.0);
+    final isDark = GlassTheme.brightnessOf(context) == Brightness.dark;
+    final isDefaultTabSelection =
+        indicatorColor == CupertinoColors.white.withValues(alpha: .1) ||
+            indicatorColor == CupertinoColors.black.withValues(alpha: .1);
     final backgroundIndicator = IgnorePointer(
-      child: Opacity(
-        opacity: backgroundOpacity,
-        child: DecoratedBox(
-          decoration: ShapeDecoration(
-            color: indicatorColor,
-            shape: shape,
-            shadows: shadows,
-          ),
-          child: const SizedBox.expand(),
-        ),
-      ),
+      child: (isDefaultTabSelection && useIos27PillMaterials)
+          ? DecoratedBox(
+              decoration: ShapeDecoration(
+                shape: shape,
+                shadows: shadows,
+              ),
+              child: CustomPaint(
+                painter: _RestingSelectionPillPainter(
+                  isDark: isDark,
+                  isIos26: style == GlassStyle.ios26 || base.rimShade == 0.0,
+                  opacity: backgroundOpacity,
+                  borderRadius: borderRadius,
+                ),
+                child: const SizedBox.expand(),
+              ),
+            )
+          : (shadows == null || shadows!.isEmpty)
+              ? DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: indicatorColor.withValues(
+                      alpha: (indicatorColor.a * backgroundOpacity)
+                          .clamp(0.0, 1.0),
+                    ),
+                    shape: shape,
+                  ),
+                  child: const SizedBox.expand(),
+                )
+              : Opacity(
+                  opacity: backgroundOpacity,
+                  child: DecoratedBox(
+                    decoration: ShapeDecoration(
+                      color: indicatorColor,
+                      shape: shape,
+                      shadows: shadows,
+                    ),
+                    child: const SizedBox.expand(),
+                  ),
+                ),
     );
 
     // 2. Glass Indicator (Active/Dragging state)
     // We fade the glass in/out by setting `visibility` on the settings rather
     // than wrapping the widget in `Opacity`.
     final fade = thickness.clamp(0.0, 1.0);
-    final base =
-        settings != null ? _mergeWithBase(settings!) : baseIndicatorSettings;
 
     // Stabilise the pinch UV shift against jelly spring micro-oscillation.
     //
@@ -415,9 +512,21 @@ class AnimatedGlassIndicator extends StatelessWidget {
     // so glass opacity still tracks the spring naturally — only the UV
     // distortion is stabilised.
     final stablePinchFade = 1.0 - (1.0 - fade) * (1.0 - fade);
+    final optics = lensOptics;
     final effectiveSettings = base
         .copyWith(visibility: fade)
-        .copyWithPinch(stablePinchFade * pinchStrength);
+        .copyWithPinch(stablePinchFade * pinchStrength)
+        .copyWithLensWarp(
+          optics != null && optics.enabled
+              ? (
+                  displacement: optics.backdropDisplacement * fade,
+                  bevel: optics.backdropBevel,
+                  ovalization: optics.ovalization,
+                  aberration: optics.aberration * fade,
+                  aberrationBand: optics.aberrationBand,
+                )
+              : null,
+        );
 
     final glassWidget = GlassEffect(
       shape: shape,
@@ -441,8 +550,7 @@ class AnimatedGlassIndicator extends StatelessWidget {
       //            would otherwise have a sub-pixel invisible rim.
       //   cap    : 1.5 → prevents extreme thickness values producing thick rings.
       rimThickness: isStdPath
-          ? ((settings?.effectiveThickness ?? 30.0) * (0.5 / 30.0))
-              .clamp(0.35, 1.5)
+          ? (base.effectiveThickness * (0.5 / 30.0)).clamp(0.35, 1.5)
           : (settings?.effectiveThickness ?? 0.8).clamp(0.8, 8.0),
       // iOS 26 Standard glass matching GlassSwitch/Slider pattern.
       // settings.ambientRim (default 0) overrides the hardcoded floor — the
@@ -452,15 +560,12 @@ class AnimatedGlassIndicator extends StatelessWidget {
       ambientRim: (effectiveSettings.ambientRim > 0)
           ? effectiveSettings.ambientRim
           : (isStdPath ? 0.08 : 0.1),
-      baseAlphaMultiplier:
-          isStdPath ? 0.08 : 0.2, // Match GlassSlider (near clear center)
+      baseAlphaMultiplier: isStdPath
+          ? (isDark ? 0.0 : 0.06)
+          : 0.2, // Match GlassSlider/Switch (clear in dark mode, subtle lift in light)
       edgeAlphaMultiplier:
           isStdPath ? 0.15 : 0.4, // Match GlassSlider/Switch (subtle rim)
-      child: const GlassGlow(
-        // Whitelisted: Structural no-glow default.
-        glowColor: Color(0x00000000),
-        child: SizedBox.expand(),
-      ),
+      child: const SizedBox.expand(),
     );
 
     // Drop shadow for the moving glass jelly. GlassEffect itself never paints
@@ -508,75 +613,148 @@ class AnimatedGlassIndicator extends StatelessWidget {
     final glassChild = Stack(
       clipBehavior: Clip.none,
       children: [
-        if (paintBackground && isStdPath && backgroundOpacity > 0)
+        if (paintBackground &&
+            (isStdPath || jelly != null) &&
+            backgroundOpacity > 0)
           backgroundIndicator,
         if (paintGlass && fade > 0.05) interactiveIndicator,
+        // Native `_UILiquidLensView` inner shadow (`spec.innerShadowOpacity`:
+        // 0.06 on iOS 27 paraxial lens, 0.12 on iOS 26 / classic lens),
+        // painted over the lens in both Standard and Premium modes so it reads
+        // as the soft darkening along the top of the glass and lifted drop shadow.
+        if ((paintInnerShadow ?? paintGlass) &&
+            quality != GlassQuality.minimal &&
+            fade > 0.05)
+          IgnorePointer(
+            child: CustomPaint(
+              painter: LensInnerShadowPainter(
+                borderRadius: borderRadius,
+                opacity: fade,
+                shadowOpacity: base.rimShade > 0.0
+                    ? LensInnerShadowPainter.defaultShadowOpacity
+                    : LensInnerShadowPainter.classicShadowOpacity,
+              ),
+              child: const SizedBox.expand(),
+            ),
+          ),
       ],
     );
 
-    final indicatorBody = Stack(
-      clipBehavior: Clip.none,
-      children: [
-        // Rest-blur: an Apple-style backdrop frost behind the RESTING pill.
-        // Sigma is scaled by backgroundOpacity so it is full when settled and
-        // fades toward zero as the pill morphs into the glass lens (motion stays
-        // crisp). Sits at the bottom of the stack so the (translucent) pill +
-        // icons read on top of the frosted backdrop.
-        //
-        // The ClipRRect + BackdropFilter stay MOUNTED for the whole gesture — we
-        // gate only on [innerBlur] > 0, never on backgroundOpacity. Adding or
-        // removing a clip layer over an iOS PlatformView mid-gesture makes the
-        // engine reconstruct the platform-view clip-view chain, which cancels
-        // the in-flight touch and freezes an interactive bar overlaid on it.
-        // Fading the sigma (rather than unmounting the layer) keeps the look
-        // without the churn; a small sigma floor keeps it a real backdrop layer
-        // so the engine can't drop it on its own either.
-        if (paintBackground && innerBlur > 0)
-          Positioned.fromRelativeRect(
-            rect: rect!,
-            child: ClipRRect(
-              borderRadius: GlassDefaults.safeBorderRadius(borderRadius),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(
-                  sigmaX: (innerBlur * backgroundOpacity)
-                      .clamp(0.001, double.infinity),
-                  sigmaY: (innerBlur * backgroundOpacity)
-                      .clamp(0.001, double.infinity),
+    Widget bodyFor(RelativeRect rect) => Stack(
+          clipBehavior: Clip.none,
+          children: [
+            // Rest-blur: an Apple-style backdrop frost behind the RESTING pill.
+            // Sigma is scaled by backgroundOpacity so it is full when settled and
+            // fades toward zero as the pill morphs into the glass lens (motion stays
+            // crisp). Sits at the bottom of the stack so the (translucent) pill +
+            // icons read on top of the frosted backdrop.
+            //
+            // The ClipRRect + BackdropFilter stay MOUNTED for the whole gesture — we
+            // gate only on [innerBlur] > 0, never on backgroundOpacity. Adding or
+            // removing a clip layer over an iOS PlatformView mid-gesture makes the
+            // engine reconstruct the platform-view clip-view chain, which cancels
+            // the in-flight touch and freezes an interactive bar overlaid on it.
+            // Fading the sigma (rather than unmounting the layer) keeps the look
+            // without the churn; a small sigma floor keeps it a real backdrop layer
+            // so the engine can't drop it on its own either.
+            if (paintBackground && innerBlur > 0)
+              Positioned.fromRelativeRect(
+                rect: rect,
+                child: ClipRRect(
+                  borderRadius: GlassDefaults.safeBorderRadius(borderRadius),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(
+                      sigmaX: (innerBlur * backgroundOpacity)
+                          .clamp(0.001, double.infinity),
+                      sigmaY: (innerBlur * backgroundOpacity)
+                          .clamp(0.001, double.infinity),
+                    ),
+                    child: const SizedBox.expand(),
+                  ),
                 ),
-                child: const SizedBox.expand(),
+              ),
+            // Premium: background pill is rigid (outside Transform). The Impeller
+            // glass lens has enough 3D contrast to carry the jelly on its own.
+            // With a native [jelly] the resting pill moves into the Transform
+            // instead, because the landing squish/settle happens on it.
+            if (paintBackground &&
+                !isStdPath &&
+                jelly == null &&
+                backgroundOpacity > 0)
+              Positioned.fromRelativeRect(
+                rect: rect,
+                child: backgroundIndicator,
+              ),
+            // Jelly-physics Transform.
+            // Standard: wraps both the solid background pill + glass lens so the
+            //   pill itself flexes (the only element with enough visual weight).
+            //   maxDistortion is capped at 0.35 — enough to feel organic, below the
+            //   threshold where 2D ClipPath corners start looking boxy.
+            // Premium: wraps only the glass lens. The 3D SDF shader absorbs the
+            //   full 0.8 distortion naturally via optical pinch.
+            Positioned.fromRelativeRect(
+              rect: rect,
+              child: IgnorePointer(
+                child: jelly != null
+                    ? FractionalTranslation(
+                        translation: Offset(jelly!.offsetX, 0),
+                        child: Transform(
+                          alignment: Alignment.center,
+                          transform: jelly!.matrix,
+                          child: glassChild,
+                        ),
+                      )
+                    : Transform(
+                        alignment: Alignment.center,
+                        transform:
+                            DraggableIndicatorPhysics.buildJellyTransform(
+                          velocity: direction == Axis.horizontal
+                              ? Offset(velocity, 0)
+                              : Offset(0, velocity),
+                          maxDistortion: isStdPath ? 0.35 : 0.8,
+                          velocityScale: 10,
+                        ),
+                        child: glassChild,
+                      ),
               ),
             ),
-          ),
-        // Premium: background pill is rigid (outside Transform). The Impeller
-        // glass lens has enough 3D contrast to carry the jelly on its own.
-        if (paintBackground && !isStdPath && backgroundOpacity > 0)
-          Positioned.fromRelativeRect(
-            rect: rect!,
-            child: backgroundIndicator,
-          ),
-        // Jelly-physics Transform.
-        // Standard: wraps both the solid background pill + glass lens so the
-        //   pill itself flexes (the only element with enough visual weight).
-        //   maxDistortion is capped at 0.35 — enough to feel organic, below the
-        //   threshold where 2D ClipPath corners start looking boxy.
-        // Premium: wraps only the glass lens. The 3D SDF shader absorbs the
-        //   full 0.8 distortion naturally via optical pinch.
-        Positioned.fromRelativeRect(
-          rect: rect!,
-          child: Transform(
-            alignment: Alignment.center,
-            transform: DraggableIndicatorPhysics.buildJellyTransform(
-              velocity: direction == Axis.horizontal
-                  ? Offset(velocity, 0)
-                  : Offset(0, velocity),
-              maxDistortion: isStdPath ? 0.35 : 0.8,
-              velocityScale: 10,
-            ),
-            child: glassChild,
-          ),
-        ),
-      ],
-    );
+          ],
+        );
+
+    final Widget indicatorBody;
+    if (clampExpansionToTrack && !isVertical && exactWidth == null) {
+      final resolvedAlignment = alignment.resolve(Directionality.of(context));
+      final resolvedPadding = padding.resolve(Directionality.of(context));
+      indicatorBody = LayoutBuilder(
+        builder: (context, constraints) {
+          // Cells between the pill and each end of the track, plus the
+          // track's own inset: the lifted lens may grow up to the bar's edge
+          // but never past it, as in UIKit.
+          final cell = constraints.maxWidth;
+          final position = (resolvedAlignment.x + 1) / 2 * (itemCount - 1);
+          final roomLeft =
+              math.max(0.0, resolvedPadding.left + position * cell);
+          final roomRight = math.max(
+            0.0,
+            resolvedPadding.right + (itemCount - 1 - position) * cell,
+          );
+          return bodyFor(
+            RelativeRect.lerp(
+              RelativeRect.fill,
+              RelativeRect.fromLTRB(
+                -math.min(resolvedExpansion.left, roomLeft),
+                -resolvedExpansion.top,
+                -math.min(resolvedExpansion.right, roomRight),
+                -resolvedExpansion.bottom,
+              ),
+              thickness,
+            )!,
+          );
+        },
+      );
+    } else {
+      indicatorBody = bodyFor(rect!);
+    }
 
     Widget positioning;
     if (exactWidth != null && exactOffset != null) {
@@ -634,17 +812,22 @@ class _OuterShadowPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (opacity <= 0.0 || shadows.isEmpty || size.isEmpty) return;
     final rrect = RRect.fromRectAndRadius(
       Offset.zero & size,
       GlassDefaults.safeCircularRadius(borderRadius),
     );
     var slack = 0.0;
+    var hasVisible = false;
     for (final s in shadows) {
+      if (s.color.a == 0.0) continue;
+      hasVisible = true;
       slack = math.max(
         slack,
         s.blurRadius + s.spreadRadius + s.offset.distance,
       );
     }
+    if (!hasVisible) return;
     final clip = Path()
       ..fillType = PathFillType.evenOdd
       ..addRect((Offset.zero & size).inflate(slack + 16))
@@ -652,9 +835,12 @@ class _OuterShadowPainter extends CustomPainter {
     canvas.save();
     canvas.clipPath(clip);
     for (final s in shadows) {
+      if (s.color.a == 0.0) continue;
       final paint = Paint()
-        ..color = s.color.withValues(alpha: s.color.a * opacity)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, s.blurSigma);
+        ..color = s.color.withValues(alpha: s.color.a * opacity);
+      if (s.blurSigma > 0.0) {
+        paint.maskFilter = MaskFilter.blur(BlurStyle.normal, s.blurSigma);
+      }
       canvas.drawRRect(
         rrect.shift(s.offset).inflate(s.spreadRadius),
         paint,
@@ -668,4 +854,81 @@ class _OuterShadowPainter extends CustomPainter {
       oldDelegate.borderRadius != borderRadius ||
       oldDelegate.opacity != opacity ||
       !listEquals(oldDelegate.shadows, shadows);
+}
+
+/// Paints the resting tab selection pill (`_UITabSelectionView` on iOS 27).
+///
+/// Native `_UITabSelectionView` applies a `CAColorMatrix` with linear slope
+/// and negative constant bias (`v_out = 1.13 * v_in - 0.20` in light mode,
+/// `v_out = 0.87 * v_in - 0.07` in dark mode) so the selected pill darkens
+/// on both bright and mid-tone bars without muddying saturated backdrops.
+///
+/// Because `colorBurn(s, dst) = dst / s - (1 - s) / s`, a 2-pass canvas draw
+/// (`BlendMode.colorBurn` followed by `BlendMode.srcOver` black) reproduces
+/// the exact linear slope + negative bias with zero `BackdropFilter` passes.
+class _RestingSelectionPillPainter extends CustomPainter {
+  const _RestingSelectionPillPainter({
+    required this.isDark,
+    required this.opacity,
+    required this.borderRadius,
+    this.isIos26 = false,
+  });
+
+  final bool isDark;
+  final bool isIos26;
+  final double opacity;
+  final double borderRadius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (opacity <= 0.0) return;
+    final rrect = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      GlassDefaults.safeCircularRadius(borderRadius),
+    );
+    if (isDark) {
+      if (isIos26) {
+        // iOS 26.0 dark mode: native _UITabSelectionView uses `plusL`
+        // lifting the resting selection pill from rgb(25) to rgb(58).
+        canvas.drawRRect(
+          rrect,
+          Paint()
+            ..color =
+                Color.from(alpha: 0.13 * opacity, red: 1, green: 1, blue: 1)
+            ..blendMode = BlendMode.plus,
+        );
+        return;
+      }
+      // iOS 27.0 dark mode: single colorBurn pass (C_s = 0.70, alpha = 0.70) matches
+      // native _UITabSelectionView across black (32 -> 10), mid-gray
+      // (134 -> 98), and saturated vivid backdrops (255 -> 250).
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = const Color(0xFFB3B3B3).withValues(alpha: 0.70 * opacity)
+          ..blendMode = BlendMode.colorBurn,
+      );
+      return;
+    }
+    // Light mode: m = 1.13, b = 0.20 -> burn gray 0xD2D2D2 + 0.07 black srcOver
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = const Color(0xFFD2D2D2).withValues(alpha: opacity)
+        ..blendMode = BlendMode.colorBurn,
+    );
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = Color.from(alpha: 0.07 * opacity, red: 0, green: 0, blue: 0)
+        ..blendMode = BlendMode.srcOver,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RestingSelectionPillPainter oldDelegate) =>
+      oldDelegate.isDark != isDark ||
+      oldDelegate.isIos26 != isIos26 ||
+      oldDelegate.opacity != opacity ||
+      oldDelegate.borderRadius != borderRadius;
 }
